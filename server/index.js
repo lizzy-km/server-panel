@@ -524,6 +524,12 @@ function createApp(overrides = {}) {
     const site = siteOf(ctx, q(ctx, 'id'));
     return { site: domains.publicSite(site, isAdmin(ctx)), status: await domains.status(site).catch((e) => ({ error: e.message })) };
   });
+  scoped('GET', '/api/sites/diagnose', 'admin', async (ctx) => domains.diagnose(siteOf(ctx, q(ctx, 'id'))));
+  scoped('POST', '/api/sites/fix-fpm-socket', 'admin', async (ctx) => {
+    const r = await domains.fixFpmSocketFor(ctx.srv.id);
+    note(ctx, 'php_fpm_socket_fix', 'listen.owner/group/mode set for the web server user');
+    return r;
+  });
   scoped('GET', '/api/sites/config', 'admin', async (ctx) => ({ config: await domains.preview(siteOf(ctx, q(ctx, 'id'))) }));
   scoped('POST', '/api/sites/apply', 'admin', async (ctx) => {
     const site = siteOf(ctx, (await readJson(ctx.req)).id);

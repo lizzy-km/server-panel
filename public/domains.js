@@ -355,9 +355,22 @@ function pageDomainDetail(id) {
       } finally { run.textContent = 'Re-run checks'; draw(); }
     });
     const checkCard = h('div', { class: 'card' });
-    wrap.append(checkCard, certCard(), result);
+    wrap.append(diagnoseCard(), checkCard, certCard(), result);
     draw();
     return wrap;
+  }
+
+  // ---- "why does it not work?": checks on the server itself
+  function diagnoseCard() {
+    if (!isAdminUser()) return '';
+    const out = h('div', {});
+    const run = h('button', { class: 'primary', cmd: 'nginx -t; systemctl is-active nginx php-fpm\ntest -f <web folder>/index.php; stat <PHP-FPM socket>; sudo -u nginx test -w <socket>\ncurl -sk --resolve <domain>:443:127.0.0.1 https://<domain>/   # a real request, from the server to itself\ntail -n 4 /var/log/nginx/<domain>.error.log   # only if it fails' }, 'Run server check');
+    const draw = (r) => out.replaceChildren(h('div', { class: `alert ${r.ok ? 'ok' : 'crit'}`, style: { margin: '8px 0' } }, r.ok ? 'No problem found on the server.' : 'Something is wrong on the server (details below).'),
+      ...r.checks.map((c) => h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'flex-start', padding: '7px 0', borderTop: '1px solid var(--border, #e5e7eb)' } },
+        h('div', {}, h('div', {}, h('span', { class: `badge ${c.status === 'ok' ? 'ok' : c.status === 'bad' ? 'crit' : 'warn'}`, style: { marginRight: '8px' } }, c.status === 'ok' ? 'OK' : c.status === 'bad' ? 'problem' : 'check'), h('strong', {}, c.title)), h('div', { class: 'muted', style: { fontSize: '12.5px', whiteSpace: 'pre-wrap' } }, c.detail)),
+        c.fix === 'fpm-socket' ? (() => { const b = h('button', { class: 'sm primary', cmd: 'cp -n /etc/php-fpm.d/www.conf /etc/php-fpm.d/www.conf.before-panel\nsed -i listen.owner / listen.group / listen.mode = nginx / nginx / 0660 in /etc/php-fpm.d/www.conf\nsystemctl restart php-fpm' }, 'Fix it'); b.onclick = act(b, async () => { await api('/api/sites/fix-fpm-socket', { method: 'POST', body: {} }); toast('PHP-FPM socket permissions fixed'); await run.onclick(); }); return b; })() : null)));
+    run.onclick = act(run, async () => { run.textContent = 'Checking…'; try { draw(await api(`/api/sites/diagnose?id=${id}`)); } finally { run.textContent = 'Run server check'; } });
+    return h('div', { class: 'card', style: { marginBottom: '14px' } }, h('h2', {}, 'Server check', run), h('div', { class: 'muted', style: { fontSize: '12.5px' } }, 'Site not working (502, 403, blank page)? This looks at nginx, the folder, PHP-FPM and sends a real request from the server to itself.'), out);
   }
 
   // ---- certificate

@@ -622,6 +622,45 @@ test('changing an app\'s framework regenerates the nginx config of its domains',
   assert.equal(readConf('swap.test.example'), kept, 'manual files are never rewritten by an app change');
 });
 
+test('PHP-FPM: the nginx file uses the address FPM really listens on, and the server check finds and fixes socket permissions', { skip }, async () => {
+  const pool = st.app.config.phpFpmPool;
+  const sock = path.join(st.target.dir, 'fpm-real.sock');
+  const web = path.join(st.target.dir, 'webroot'); fs.mkdirSync(web, { recursive: true }); fs.writeFileSync(path.join(web, 'index.php'), '<?php echo 1;');
+  const mk = async (domain) => { const r = await st.call('POST', '/api/sites', { domain, upstream: { type: 'php', root: web, framework: 'php' } }); assert.equal(r.status, 200, r.raw); return r.json.site; };
+  // 1. TCP listen address
+  fs.writeFileSync(pool, '[www]\nuser = apache\ngroup = apache\nlisten = 127.0.0.1:9000\n');
+  st.app.config.phpSocketAuto = true;
+  try {
+    const a = await mk('fpm-tcp.test.example');
+    assert.match(readConf('fpm-tcp.test.example'), /fastcgi_pass 127\.0\.0\.1:9000;/);
+    // 2. a socket path that differs from the default
+    fs.writeFileSync(pool, `[www]\nuser = apache\ngroup = apache\nlisten = ${sock}\nlisten.owner = apache\nlisten.group = apache\nlisten.mode = 0660\n`);
+    assert.equal((await st.call('POST', '/api/sites/apply', { id: a.id })).status, 200);
+    assert.match(readConf('fpm-tcp.test.example'), new RegExp(`fastcgi_pass unix:${sock.replace(/[.\/]/g, '\\$&')};`));
+    // 3. server check: socket missing -> problem; present but owned by someone else -> permission problem with a fix
+    let d = (await st.call('GET', `/api/sites/diagnose?id=${a.id}`)).json;
+    const by = (id) => d.checks.find((c) => c.id === id);
+    assert.equal(by('root').status, 'ok'); assert.equal(by('fpm-socket').status, 'bad'); assert.match(by('fpm-socket').detail, /does not exist/);
+    assert.equal(d.ok, false);
+    const net = require('net'); const srv = net.createServer().listen(sock); await new Promise((r) => srv.on('listening', r));
+    fs.chmodSync(sock, 0o660);
+    try { execFileSync('chown', ['root:root', sock]); } catch { /* already root */ }
+    st.app.config.webUser = 'panelwww';
+    try { execFileSync('id', ['panelwww']); } catch { execFileSync('useradd', ['-M', '-s', '/usr/sbin/nologin', 'panelwww']); }
+    fs.chmodSync(st.target.dir, 0o755);
+    d = (await st.call('GET', `/api/sites/diagnose?id=${a.id}`)).json;
+    assert.equal(by('fpm-socket').status, 'ok'); assert.equal(by('fpm-perm').status, 'bad'); assert.equal(by('fpm-perm').fix, 'fpm-socket'); assert.match(by('fpm-perm').detail, /502 Bad Gateway/);
+    // 4. the fix changes only the socket's owner/group/mode, keeps a backup, and restarts php-fpm
+    const fx = await st.call('POST', '/api/sites/fix-fpm-socket', {});
+    assert.equal(fx.status, 200, fx.raw);
+    const conf = fs.readFileSync(pool, 'utf8');
+    assert.match(conf, /listen\.owner = panelwww/); assert.match(conf, /listen\.group = panelwww/); assert.match(conf, /listen\.mode = 0660/);
+    assert.match(conf, /user = apache/, 'the user PHP runs as is untouched');
+    assert.ok(fs.existsSync(`${pool}.before-panel`));
+    srv.close();
+  } finally { st.app.config.phpSocketAuto = false; st.app.config.webUser = 'nginx'; }
+});
+
 test('removing a server forgets its apps and domains', { skip }, async () => {
   await st.call('POST', '/api/sites', { domain: 'gone.test.example', upstream: { type: 'url', url: 'http://127.0.0.1:1' } });
   await st.call('POST', '/api/apps', { name: 'gone', repoUrl: 'https://github.com/o/r.git', port: 4200 });
