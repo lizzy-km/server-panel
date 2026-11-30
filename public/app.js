@@ -662,15 +662,31 @@ function linkHost() {
   try { const v = localStorage.getItem(`panel-linkhost-${sv.id}`); if (v) return v; } catch { /* ignore */ }
   return sv.kind === 'local' ? location.hostname : sv.host;
 }
+/** "Test" next to a published port: runs the check on the server and explains what is wrong, if anything. */
+async function probePort(container, port, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Testing…'; }
+  try {
+    const r = await api('/api/docker/probe', { method: 'POST', body: { id: container.id, port } });
+    const lvl = { ok: 'ok', warn: 'warn', bad: 'bad' }[r.verdict.level] || '';
+    modal(`Test port ${port}`, h('div', {},
+      h('div', { class: 'notice', style: { marginBottom: '10px' } }, h('span', { class: 'badge ' + lvl, style: { marginRight: '8px' } }, r.verdict.level === 'ok' ? 'works' : r.verdict.level === 'warn' ? 'check' : 'problem'), r.verdict.message),
+      r.advice ? h('p', {}, r.advice) : null,
+      h('div', { style: { margin: '8px 0' } }, r.checks.map((c) => h('div', { style: { margin: '3px 0' } }, h('span', { class: 'badge ' + (c.ok ? 'ok' : 'bad'), style: { marginRight: '8px' } }, c.ok ? '✓' : '✗'), h('b', {}, c.label), h('div', { class: 'muted', style: { marginLeft: '34px', fontSize: '12px' } }, c.detail)))),
+      r.logs ? h('div', {}, h('div', { class: 'muted', style: { margin: '8px 0 4px' } }, 'Last log lines of the container'), h('pre', { class: 'out', style: { maxHeight: '25vh', overflow: 'auto' } }, r.logs)) : null),
+    { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] });
+  } catch (e) { fail(e); }
+  if (btn) { btn.disabled = false; btn.textContent = 'Test'; }
+}
 /** Clickable URLs for the ports a container publishes (127.0.0.1 binds are shown as local only). */
-function portCell(text) {
+function portCell(text, container) {
   const { published, other } = parsePublishedPorts(text);
   const host = linkHost();
+  const testBtn = (p) => (container && state.user.role === 'admin' ? h('button', { class: 'sm', style: { marginLeft: '8px', padding: '0 7px' }, cmd: `curl -sI http://127.0.0.1:${p.hostPort}/   # run on the server\ndocker inspect ${container.id}   # state and port mapping\ndocker logs --tail 15 ${container.id}`, onclick: (e) => probePort(container, p.hostPort, e.currentTarget) }, 'Test') : null);
   const nodes = published.map((p) => {
     const label = `${p.hostPort}${p.hostPortEnd ? '-' + p.hostPortEnd : ''} → ${p.containerPort}`;
-    if (p.local) return h('span', { class: 'muted', title: 'Bound to 127.0.0.1: only reachable from the server itself. Use an SSH tunnel, or publish it as hostPort:containerPort.' }, `${label} (local only)`);
+    if (p.local) return h('span', {}, h('span', { class: 'muted', title: 'Bound to 127.0.0.1: only reachable from the server itself. Use an SSH tunnel, or publish it as hostPort:containerPort.' }, `${label} (local only)`), testBtn(p));
     const url = portUrl(p, host);
-    return url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: `Open ${url}\nThe port must be open in the server's firewall / security group.` }, `${host}:${p.hostPort}`, p.hostPortEnd ? `-${p.hostPortEnd}` : '', h('span', { class: 'muted' }, ` → ${p.containerPort}`)) : h('span', {}, label);
+    return url ? h('span', {}, h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: `Open ${url}\nThe port must be open in the server's firewall / security group.` }, `${host}:${p.hostPort}`, p.hostPortEnd ? `-${p.hostPortEnd}` : '', h('span', { class: 'muted' }, ` → ${p.containerPort}`)), testBtn(p)) : h('span', {}, label);
   });
   const rest = other.map((o) => h('span', { class: 'muted', title: 'Not published to the server' }, o));
   const all = [...nodes, ...rest];
@@ -1000,7 +1016,7 @@ function pageDocker() {
         { key: 'name', label: 'Name', render: (c) => h('div', {}, h('div', { style: { fontWeight: 600 } }, c.name), containerActions(c)) },
         { key: 'image', label: 'Image' },
         { key: 'state', label: 'State', render: (c) => h('div', {}, h('span', { class: 'badge ' + (c.state === 'running' ? 'ok' : c.state === 'exited' ? '' : 'warn') }, c.state), h('div', { class: 'muted', style: { fontSize: '12px', whiteSpace: 'normal', maxWidth: '150px', marginTop: '3px' } }, c.status)) },
-        { key: 'cpu', label: 'CPU', num: true }, { key: 'mem', label: 'Memory', num: true }, { key: 'ports', label: 'Ports', render: (c) => portCell(c.ports) },
+        { key: 'cpu', label: 'CPU', num: true }, { key: 'mem', label: 'Memory', num: true }, { key: 'ports', label: 'Ports', render: (c) => portCell(c.ports, c) },
       ],
       rows: r.containers, empty: 'No containers',
     }));
@@ -1117,7 +1133,7 @@ function pageCompose() {
         dataTable({
           columns: [{ key: 'service', label: 'Service' }, { key: 'image', label: 'Image' },
             { key: 'state', label: 'State', render: (c) => h('span', { class: 'badge ' + (c.state === 'running' ? 'ok' : c.state === 'exited' ? '' : 'warn') }, c.state + (c.health ? ` (${c.health})` : '')) },
-            { key: 'status', label: 'Status' }, { key: 'ports', label: 'Ports', render: (c) => portCell(c.ports) }],
+            { key: 'status', label: 'Status' }, { key: 'ports', label: 'Ports', render: (c) => portCell(c.ports, { id: c.name }) }],
           rows: r.services, empty: managedSel ? 'No containers yet. Press Up to create them.' : 'No containers',
           rowActions: isAdmin ? (c) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
             h('button', { class: 'sm', cmd: `docker compose -p ${name} logs --tail 500 ${c.service}`, onclick: () => showLogs(name, c.service) }, 'Logs'),
