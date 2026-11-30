@@ -133,3 +133,45 @@ test('docker volume prune: named volumes need -a on Docker 23+, with a fallback 
   await ops.dockerVolumeAction(legacy, { action: 'prune', all: true });
   assert.deepEqual(old, [['volume', 'prune', '-f', '-a'], ['volume', 'prune', '-f']]);
 });
+
+test('docker limits: sizes, cpus and restart policy are parsed strictly', () => {
+  const M = ops.parseMemory;
+  assert.equal(M('512m'), 512 * 1024 ** 2); assert.equal(M('2G'), 2 * 1024 ** 3); assert.equal(M('1.5g'), 1.5 * 1024 ** 3); assert.equal(M('8388608'), 8388608);
+  assert.equal(M(''), 0); assert.equal(M('0'), 0); assert.equal(M('unlimited'), 0);
+  for (const bad of ['5m', 'abc', '-1g', '1 g', '1g;id', '--x', '99999999999g']) assert.throws(() => M(bad), (e) => e.status === 400, bad);
+  const U = ops.dockerUpdateArgs;
+  assert.deepEqual(U({ memory: '512m', memoryReservation: '256m', swap: 'none', cpus: '0.5', pidsLimit: '100', restart: 'on-failure', maxRetries: '5' }),
+    ['--memory', String(512 * 1024 ** 2), '--memory-reservation', String(256 * 1024 ** 2), '--memory-swap', String(512 * 1024 ** 2), '--cpus', '0.5', '--pids-limit', '100', '--restart', 'on-failure:5']);
+  assert.deepEqual(U({ memory: '', cpus: '', pidsLimit: '', restart: 'always', maxRetries: '3' }), ['--pids-limit', '-1', '--restart', 'always'], 'empty = nothing to set; retries only apply to on-failure');
+  const none = { memory: 0, memoryReservation: 0, cpus: 0, pidsLimit: 0 };
+  assert.deepEqual(U({ memory: '', cpus: '', pidsLimit: '', restart: 'no' }, none), ['--restart', 'no'], 'nothing is set, so there is nothing to clear');
+  assert.throws(() => U({ memory: '' }, { ...none, memory: 1 << 28 }), (e) => e.status === 400 && /cannot remove the memory limit/.test(e.message));
+  assert.throws(() => U({ memoryReservation: '' }, { ...none, memoryReservation: 1 << 27 }), (e) => /soft memory/.test(e.message));
+  assert.throws(() => U({ cpus: '0' }, { ...none, cpus: 1.5 }), (e) => /CPU limit/.test(e.message));
+  assert.deepEqual(U({ pidsLimit: '' }, { ...none, pidsLimit: 50 }), ['--pids-limit', '-1'], 'the process limit can be removed');
+  assert.deepEqual(U({ swap: 'none' }, { ...none, memory: 1 << 28 }), ['--memory-swap', String(1 << 28)], 'swap uses the memory limit already set');
+  assert.throws(() => U({ memory: '1g', memoryReservation: '3g' }, none), (e) => /soft/.test(e.message));
+  assert.throws(() => U({ memoryReservation: '3g' }, { ...none, memory: 1 << 30 }), (e) => /soft/.test(e.message), 'checked against the limit already set');
+
+  assert.deepEqual(U({ restart: 'no' }), ['--restart', 'no']);
+  assert.deepEqual(U({ swap: 'unlimited', memory: '1g' }).slice(-2), ['--memory-swap', '-1']);
+  for (const bad of [{}, { restart: 'sometimes' }, { restart: '--x' }, { memory: '1g', memoryReservation: '2g' }, { swap: 'none' }, { swap: 'weird' }, { cpus: '-1' }, { cpus: '1e3' }, { cpus: 'x' }, { pidsLimit: 'x' }, { pidsLimit: '1.5' }, { restart: 'on-failure', maxRetries: '0.5' }, { restart: 'on-failure', maxRetries: '5000' }]) {
+    assert.throws(() => U(bad), (e) => e.status === 400, JSON.stringify(bad));
+  }
+});
+
+test('docker limits: create adds memory/cpus; update and inspect go through the host as plain arguments', async () => {
+  const a = ops.dockerRunArgs({ image: 'nginx', memory: '256m', cpus: '1.5' });
+  assert.deepEqual(a.slice(a.indexOf('--memory'), a.indexOf('--memory') + 4), ['--memory', String(256 * 1024 ** 2), '--cpus', '1.5']);
+  assert.ok(!ops.dockerRunArgs({ image: 'nginx' }).includes('--memory'));
+  assert.throws(() => ops.dockerRunArgs({ image: 'nginx', memory: 'lots' }), (e) => e.status === 400);
+  const calls = [];
+  const insp = JSON.stringify({ Name: '/web', State: { Status: 'running' }, HostConfig: { Memory: 536870912, MemoryReservation: 0, MemorySwap: 1073741824, NanoCpus: 500000000, PidsLimit: -1, RestartPolicy: { Name: 'on-failure', MaximumRetryCount: 3 } }, Config: { Labels: { 'com.docker.compose.project': 'shop' } } });
+  const host = { runPriv: async (c, args) => { calls.push(args); return { ok: true, stdout: args[0] === 'inspect' ? insp : '', stderr: '' }; } };
+  const r = await ops.dockerUpdate(host, 'web', { memory: '512m', restart: 'unless-stopped' });
+  assert.deepEqual(calls.find((a) => a[0] === 'update'), ['update', '--memory', String(512 * 1024 ** 2), '--restart', 'unless-stopped', 'web']);
+  assert.deepEqual(r.limits, { name: 'web', state: 'running', memory: 536870912, memoryReservation: 0, memorySwap: 1073741824, cpus: 0.5, pidsLimit: 0, restart: { name: 'on-failure', maxRetries: 3 }, project: 'shop' });
+  await assert.rejects(ops.dockerUpdate(host, '--all', { restart: 'no' }), (e) => e.status === 400);
+  const swapErr = { runPriv: async (c, args) => (args[0] === 'inspect' ? { ok: true, stdout: insp, stderr: '' } : { ok: false, stdout: '', stderr: 'Error response from daemon: Memory limit should be smaller than already set memoryswap limit, update the memoryswap at the same time' }) };
+  await assert.rejects(ops.dockerUpdate(swapErr, 'web', { memory: '600m' }), (e) => /No swap/.test(e.message));
+});

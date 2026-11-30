@@ -677,19 +677,21 @@ function pageDocker() {
       env: h('textarea', { rows: 2, placeholder: 'NAME=value', style: { width: '100%' } }),
       volumes: h('textarea', { rows: 2, placeholder: '/srv/data:/data\nmyvolume:/var/lib/app:ro', style: { width: '100%' } }),
       command: h('input', { placeholder: 'optional, overrides the image command', style: { width: '100%' } }),
+      memory: h('input', { placeholder: 'e.g. 512m (empty = unlimited)', style: { width: '100%' } }),
+      cpus: h('input', { placeholder: 'e.g. 0.5 (empty = unlimited)', style: { width: '100%' } }),
       restart: h('select', {}, ['unless-stopped', 'always', 'on-failure', 'no'].map((v) => h('option', { value: v }, v))),
       start: h('input', { type: 'checkbox', checked: true }),
     };
     const body = h('div', {}, field('Image', f.image, 'Pulled automatically if it is not on the server yet.'), field('Container name', f.name),
       field('Published ports (one per line)', f.ports, 'hostPort:containerPort. Use 127.0.0.1:host:container to keep it off the internet.'),
       field('Environment variables (one per line)', f.env), field('Volumes (one per line)', f.volumes, '/host/path:/container/path[:ro] or volume-name:/container/path'),
-      field('Command', f.command, 'Split on spaces; quotes are not interpreted.'), field('Restart policy', f.restart),
+      field('Command', f.command, 'Split on spaces; quotes are not interpreted.'), field('Memory limit', f.memory), field('CPUs', f.cpus), field('Restart policy', f.restart),
       h('label', { class: 'row', style: { gap: '6px', alignItems: 'center' } }, f.start, 'Start it now'));
     modal('Create container', body, { wide: true, actions: [
       { label: 'Cancel', onclick: (c) => c() },
       { label: 'Create', cls: 'primary', cmd: 'docker run -d --name <name> --restart <policy> -p … -e … -v … <image>', onclick: async (close) => {
         try {
-          const r = await api('/api/docker/run', { method: 'POST', body: { image: f.image.value, name: f.name.value, ports: f.ports.value, env: f.env.value, volumes: f.volumes.value, command: f.command.value, restart: f.restart.value, start: f.start.checked } });
+          const r = await api('/api/docker/run', { method: 'POST', body: { image: f.image.value, name: f.name.value, ports: f.ports.value, env: f.env.value, volumes: f.volumes.value, command: f.command.value, memory: f.memory.value, cpus: f.cpus.value, restart: f.restart.value, start: f.start.checked } });
           close(); toast(`Container ${r.id} ${f.start.checked ? 'started' : 'created'}`); load();
         } catch (e) { fail(e); }
       } },
@@ -865,6 +867,39 @@ function pageDocker() {
         h('button', { class: 'sm danger', cmd: 'docker system prune -f [-a]   # volumes and build cache are separate options', onclick: systemCleanup }, 'System cleanup…')) : null),
       dataTable({ columns: [{ key: 'type', label: 'Type' }, { key: 'total', label: 'Total', num: true }, { key: 'active', label: 'Active', num: true }, { key: 'size', label: 'Size', num: true }, { key: 'reclaimable', label: 'Reclaimable', num: true }], rows: usage, empty: 'No data' }));
   }
+  const sizeText = (b) => { if (!b) return ''; for (const [u, f] of [['g', 1024 ** 3], ['m', 1024 ** 2], ['k', 1024]]) if (b % f === 0) return `${b / f}${u}`; return String(b); };
+  async function limitsModal(c) {
+    let cur;
+    try { cur = await api(`/api/docker/limits?id=${encodeURIComponent(c.id)}`); } catch (e) { fail(e); return; }
+    const inp = (value, placeholder) => h('input', { value, placeholder, style: { width: '100%' }, autocomplete: 'off' });
+    const mem = inp(sizeText(cur.memory), 'e.g. 512m or 2g (empty = unlimited)');
+    const soft = inp(sizeText(cur.memoryReservation), 'e.g. 256m (empty = none)');
+    const swap = h('select', {}, h('option', { value: 'keep' }, 'Leave unchanged'), h('option', { value: 'none' }, 'No swap (memory limit only)'), h('option', { value: 'unlimited' }, 'Unlimited swap'));
+    const cpus = inp(cur.cpus ? String(cur.cpus) : '', 'e.g. 0.5 or 2 (empty = unlimited)');
+    const pids = inp(cur.pidsLimit ? String(cur.pidsLimit) : '', 'e.g. 200 (empty = unlimited)');
+    const policy = h('select', {}, ['no', 'always', 'unless-stopped', 'on-failure'].map((v) => h('option', { value: v, selected: v === cur.restart.name }, v)));
+    const retries = h('input', { type: 'number', min: 1, max: 1000, value: cur.restart.maxRetries || '', placeholder: 'unlimited', style: { width: '110px' } });
+    const retryRow = field('Maximum retries (on-failure only)', retries);
+    const syncRetry = () => { retryRow.style.display = policy.value === 'on-failure' ? '' : 'none'; };
+    policy.onchange = syncRetry; syncRetry();
+    modal(`Limits — ${c.name}`, h('div', {},
+      cur.project ? h('div', { class: 'notice', style: { marginBottom: '10px' } }, `This container belongs to the compose project "${cur.project}". Changes made here are lost when compose recreates it; set limits in the project's compose.yaml (deploy.resources / mem_limit / cpus / restart) to make them permanent.`) : null,
+      h('div', { class: 'muted', style: { marginBottom: '8px' } }, `Applied live with docker update; no restart needed. Currently ${cur.state}.`),
+      field('Memory limit', mem, 'The container is killed (out of memory) if it goes over. At least 6m. Docker cannot remove an existing memory, soft or CPU limit from a running container: change it to another value, or recreate the container.'),
+      field('Soft memory limit', soft, 'Docker reclaims memory down to this under pressure. Must not exceed the memory limit.'),
+      field('Swap', swap, 'Lowering the memory limit below the current swap total needs "No swap" or "Unlimited".'),
+      field('CPUs', cpus, '1 = one full core, 0.5 = half a core.'), field('Maximum processes', pids),
+      field('Restart policy', policy, 'no: never · always: also after a Docker or server restart · unless-stopped: same, but not if you stopped it · on-failure: only after a crash'), retryRow),
+    { wide: true, actions: [
+      { label: 'Cancel', onclick: (x) => x() },
+      { label: 'Apply', cls: 'primary', cmd: 'docker update [--memory …] [--memory-reservation …] [--memory-swap …] [--cpus …] [--pids-limit …] [--restart …] <container>', onclick: async (close) => {
+        try {
+          await api('/api/docker/update', { method: 'POST', body: { id: c.id, memory: mem.value, memoryReservation: soft.value, swap: swap.value, cpus: cpus.value, pidsLimit: pids.value, restart: policy.value, maxRetries: retries.value } });
+          close(); toast('Limits applied'); load();
+        } catch (e) { fail(e); }
+      } },
+    ] });
+  }
   async function inspect(kind, name) {
     try { const r = await api(`/api/docker/inspect?kind=${kind}&name=${encodeURIComponent(name)}`); modal(`${kind} ${name}`, h('pre', { class: 'out' }, r.output), { wide: true, actions: [{ label: 'Close', onclick: (x) => x() }] }); } catch (e) { fail(e); }
   }
@@ -919,6 +954,7 @@ function pageDocker() {
       ],
       rows: r.containers, empty: 'No containers',
       rowActions: (c) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+        isAdmin ? h('button', { class: 'sm', cmd: `docker inspect ${c.name}   # then: docker update --memory/--cpus/--restart …`, onclick: () => limitsModal(c) }, 'Limits') : null,
         c.state === 'running' ? h('button', { class: 'sm', cmd: `docker stats ${c.name}   # refreshed every 2 s` + (isAdmin ? `\ndocker top ${c.name}` : ''), onclick: () => statsModal(c) }, 'Stats') : null,
         c.state === 'running' && isAdmin && state.features.exec ? h('button', { class: 'sm', cmd: `docker exec ${c.name} sh -c "<what you type>"`, onclick: () => shellModal(c) }, 'Shell') : null,
         isAdmin ? h('button', { class: 'sm', cmd: `docker logs --tail 500 --timestamps ${c.name}`, onclick: () => logs(c) }, 'Logs') : null,

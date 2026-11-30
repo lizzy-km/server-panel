@@ -63,7 +63,7 @@ async function dockerOverview(host) {
     available: true,
     containers: jsonLines(ps.stdout).map((c) => {
       const s = statMap[c.ID] || {};
-      return { id: c.ID, name: c.Names, image: c.Image, state: c.State, status: c.Status, ports: c.Ports, created: c.RunningFor, cpu: s.CPUPerc || '', mem: s.MemUsage || '', net: s.NetIO || '', pids: s.PIDs || '' };
+      return { id: c.ID, name: c.Names, image: c.Image, state: c.State, status: c.Status, ports: c.Ports, created: c.RunningFor, cpu: s.CPUPerc || '', mem: s.MemUsage || '', net: s.NetIO || '', pids: s.PIDs || '', project: ((/(?:^|,)com\.docker\.compose\.project=([^,]*)/.exec(c.Labels || '')) || [])[1] || '' };
     }),
     images: jsonLines(images.stdout).map((i) => ({ id: i.ID, repo: i.Repository, tag: i.Tag, size: i.Size, created: i.CreatedSince })),
   };
@@ -111,6 +111,10 @@ function dockerRunArgs(spec) {
   for (const p of lines(spec.ports)) { if (!PORT_RE.test(p)) throw httpError(400, `Invalid port mapping "${p}" (use hostPort:containerPort, e.g. 8080:80 or 127.0.0.1:8080:80)`); args.push('-p', p); }
   for (const e of lines(spec.env)) { if (!ENV_RE.test(e)) throw httpError(400, `Invalid environment variable "${e}" (use NAME=value)`); args.push('-e', e); }
   for (const v of lines(spec.volumes)) { if (!VOLUME_RE.test(v)) throw httpError(400, `Invalid volume "${v}" (use /host/path:/container/path[:ro] or volume-name:/container/path)`); args.push('-v', v); }
+  const mem = parseMemory(spec.memory, 'Memory');
+  if (mem) args.push('--memory', String(mem));
+  const cpus = parseCpus(spec.cpus);
+  if (cpus) args.push('--cpus', String(cpus));
   args.push(image);
   const cmd = String(spec.command || '').trim();
   if (cmd) { if (/[\0\r\n]/.test(cmd)) throw httpError(400, 'Invalid command'); args.push(...cmd.split(/\s+/)); }
@@ -331,6 +335,108 @@ async function dockerPrune(host, spec) {
   return { ok: true, reclaimed: m ? m[1].trim() : '', output: r.stdout.trim().slice(-20000) };
 }
 
+// ---- resource limits and restart policy ----
+const UNITS = { '': 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 };
+const MIN_MEMORY = 6 * 1024 * 1024; // docker refuses less than 6 MiB
+const MAX_MEMORY = 1024 ** 5;
+
+/** "512m", "2g", "1.5g", "1048576" -> bytes. '', '0' and 'unlimited' -> 0 (no limit). */
+function parseMemory(v, what = 'Memory') {
+  const t = String(v ?? '').trim().toLowerCase();
+  if (t === '' || t === '0' || t === 'unlimited') return 0;
+  const m = /^(\d+(?:\.\d+)?)([kmg])?b?$/.exec(t);
+  if (!m) throw httpError(400, `${what}: use a size like 512m, 2g or 1.5g (empty or 0 = unlimited)`);
+  const bytes = Math.round(Number(m[1]) * UNITS[m[2] || '']);
+  if (bytes < MIN_MEMORY) throw httpError(400, `${what}: at least 6m`);
+  if (bytes > MAX_MEMORY) throw httpError(400, `${what}: too large`);
+  return bytes;
+}
+function parseCpus(v) {
+  const t = String(v ?? '').trim();
+  if (t === '' || t === '0') return 0;
+  if (!/^\d{1,3}(\.\d{1,3})?$/.test(t) || Number(t) > 512 || Number(t) < 0.01) throw httpError(400, 'CPUs: a number like 0.5 or 2 (empty or 0 = unlimited)');
+  return Number(t);
+}
+function parsePids(v) {
+  const t = String(v ?? '').trim();
+  if (t === '' || t === '0' || t === '-1') return -1;
+  if (!/^\d{1,7}$/.test(t) || Number(t) < 1) throw httpError(400, 'Processes: a whole number (empty or 0 = unlimited)');
+  return Number(t);
+}
+
+async function dockerLimits(host, id) {
+  if (!DOCKER_ID_RE.test(id)) throw httpError(400, 'Invalid container id');
+  const r = await host.runPriv('docker', ['inspect', '--format', '{{json .}}', id], { timeout: 20000 });
+  if (!r.ok) throw httpError(400, (r.stderr || 'docker failed').trim().slice(-500));
+  const o = jsonLines(r.stdout)[0];
+  if (!o) throw httpError(404, 'No such container');
+  const hc = o.HostConfig || {};
+  const rp = hc.RestartPolicy || {};
+  return {
+    name: String(o.Name || '').replace(/^\//, ''), state: (o.State || {}).Status || '',
+    memory: hc.Memory || 0, memoryReservation: hc.MemoryReservation || 0, memorySwap: hc.MemorySwap || 0,
+    cpus: hc.NanoCpus ? hc.NanoCpus / 1e9 : 0, pidsLimit: hc.PidsLimit && hc.PidsLimit > 0 ? hc.PidsLimit : 0,
+    restart: { name: rp.Name || 'no', maxRetries: rp.MaximumRetryCount || 0 },
+    project: ((o.Config || {}).Labels || {})['com.docker.compose.project'] || '',
+  };
+}
+
+/**
+ * `docker update` flags from a validated form. Only keys that are present are considered; empty / 0 means "no limit".
+ * Docker cannot REMOVE a memory, soft-memory or CPU limit from an existing container (`--memory 0` / `--cpus 0` are silently ignored and
+ * negative values are rejected), so asking for "no limit" where one is set is refused instead of pretending to work. `current` = dockerLimits().
+ */
+function dockerUpdateArgs(spec, current) {
+  const args = [];
+  const cannotRemove = (what, hint) => httpError(400, `Docker cannot remove the ${what} limit from a container that already has one. Set a higher value (${hint}) or recreate the container without it.`);
+  const mem = spec.memory !== undefined ? parseMemory(spec.memory, 'Memory') : undefined;
+  const res = spec.memoryReservation !== undefined ? parseMemory(spec.memoryReservation, 'Soft limit') : undefined;
+  if (mem === 0 && current && current.memory > 0) throw cannotRemove('memory', 'for example more than the server has');
+  if (res === 0 && current && current.memoryReservation > 0) throw cannotRemove('soft memory', 'for example the same as the memory limit');
+  const effMem = mem || (current ? current.memory : 0);
+  if (effMem && res && res > effMem) throw httpError(400, 'The soft memory limit cannot be larger than the memory limit');
+  if (mem) args.push('--memory', String(mem));
+  if (res) args.push('--memory-reservation', String(res));
+  const swap = String(spec.swap || 'keep');
+  if (!['keep', 'none', 'unlimited'].includes(swap)) throw httpError(400, 'Invalid swap option');
+  if (swap === 'none') { if (!effMem) throw httpError(400, 'Swap can only be disabled together with a memory limit'); args.push('--memory-swap', String(effMem)); }
+  if (swap === 'unlimited') args.push('--memory-swap', '-1');
+  if (spec.cpus !== undefined) {
+    const c = parseCpus(spec.cpus);
+    if (c === 0 && current && current.cpus > 0) throw cannotRemove('CPU', 'for example the number of CPUs the server has');
+    if (c) args.push('--cpus', String(c));
+  }
+  if (spec.pidsLimit !== undefined) {
+    const n = parsePids(spec.pidsLimit);
+    if (n !== -1 || !current || current.pidsLimit > 0) args.push('--pids-limit', String(n));
+  }
+  if (spec.restart !== undefined) {
+    const name = String(spec.restart);
+    if (!RESTART_POLICIES.includes(name)) throw httpError(400, 'Invalid restart policy');
+    let val = name;
+    if (name === 'on-failure' && spec.maxRetries !== undefined && String(spec.maxRetries) !== '' && String(spec.maxRetries) !== '0') {
+      const n = Number(spec.maxRetries);
+      if (!Number.isInteger(n) || n < 1 || n > 1000) throw httpError(400, 'Maximum retries: a whole number from 1 to 1000 (empty = unlimited)');
+      val = `${name}:${n}`;
+    }
+    args.push('--restart', val);
+  }
+  if (!args.length) throw httpError(400, 'Nothing to change');
+  return args;
+}
+
+async function dockerUpdate(host, id, spec) {
+  if (!DOCKER_ID_RE.test(id)) throw httpError(400, 'Invalid container id');
+  const args = dockerUpdateArgs(spec || {}, await dockerLimits(host, id));
+  const r = await host.runPriv('docker', ['update', ...args, id], { timeout: 60000 });
+  if (!r.ok) {
+    let msg = (r.stderr || 'docker update failed').trim().slice(-600);
+    if (/memory limit should be smaller than already set memoryswap/i.test(msg)) msg += '\nTip: choose "No swap" (or "Unlimited") for swap when lowering the memory limit.';
+    throw httpError(400, msg);
+  }
+  return { ok: true, limits: await dockerLimits(host, id) };
+}
+
 // ======================= Files =======================
 
 class FileManager {
@@ -544,7 +650,7 @@ async function writeCrontab(host, content) {
 
 module.exports = {
   listServices, serviceAction, serviceStatus, parseUnits, UNIT_RE,
-  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerNetworks, dockerStats, dockerExec, dockerDiskUsage, dockerPrune, dockerPruneArgs, dockerInspect, dockerVolumeAction, dockerNetworkAction,
+  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerNetworks, dockerStats, dockerExec, dockerDiskUsage, dockerPrune, dockerPruneArgs, dockerLimits, dockerUpdate, dockerUpdateArgs, parseMemory, dockerInspect, dockerVolumeAction, dockerNetworkAction,
   FileManager, LogReader, filterLines,
   readCrontab, writeCrontab, validateCrontab,
 };
