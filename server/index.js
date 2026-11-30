@@ -316,13 +316,20 @@ function createApp(overrides = {}) {
     note(ctx, 'docker_exec', `${String(b.id || '')}${b.user ? ' as ' + b.user : ''}: ${String(b.command || '').slice(0, 500)}`);
     return ops.dockerExec(ctx.srv.host, b);
   });
+  scoped('GET', '/api/docker/df', 'user', async (ctx) => ops.dockerDiskUsage(ctx.srv.host));
+  scoped('POST', '/api/docker/prune', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const r = await ops.dockerPrune(ctx.srv.host, b);
+    note(ctx, 'docker_prune', `${b.target}${b.all === true ? ' (all unused)' : ''}${b.olderThanHours ? ` older than ${b.olderThanHours}h` : ''} reclaimed ${r.reclaimed || '0B'}`);
+    return r;
+  });
   scoped('GET', '/api/docker/volumes', 'user', async (ctx) => ops.dockerVolumes(ctx.srv.host));
   scoped('GET', '/api/docker/networks', 'user', async (ctx) => ops.dockerNetworks(ctx.srv.host));
   scoped('GET', '/api/docker/inspect', 'admin', async (ctx) => ops.dockerInspect(ctx.srv.host, q(ctx, 'kind'), q(ctx, 'name')));
   scoped('POST', '/api/docker/volume', 'admin', async (ctx) => {
     const b = await readJson(ctx.req);
     const r = await ops.dockerVolumeAction(ctx.srv.host, b);
-    note(ctx, 'docker_volume_' + b.action, b.name || '');
+    note(ctx, 'docker_volume_' + b.action, b.action === 'prune' ? (b.all === true ? 'all unused, named too' : 'anonymous only') : b.name || '');
     return r;
   });
   scoped('POST', '/api/docker/network', 'admin', async (ctx) => {
