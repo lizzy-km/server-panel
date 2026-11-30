@@ -1065,6 +1065,53 @@ const COMPOSE_TEMPLATES = {
   blank: { label: 'Blank', yaml: 'services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - "8081:80"\n', env: '' },
   nginx: { label: 'Nginx web server', yaml: 'services:\n  web:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - "8081:80"\n    volumes:\n      - ./html:/usr/share/nginx/html:ro\n', env: '' },
   postgres: { label: 'PostgreSQL + Adminer', yaml: 'services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}\n    volumes:\n      - dbdata:/var/lib/postgresql/data\n  adminer:\n    image: adminer\n    restart: unless-stopped\n    ports:\n      - "127.0.0.1:8082:8080"\n    depends_on: [db]\nvolumes:\n  dbdata:\n', env: 'DB_PASSWORD=change-me\n' },
+  phpfpm: { label: 'PHP-FPM app + nginx (your image on port 9000)', yaml: `# Your image runs PHP-FPM (port 9000, FastCGI: browsers cannot open it); nginx in front serves the site.
+# Set PHP_IMAGE, APP_ROOT, WEB_ROOT and HTTP_PORT in .env below. Laravel: WEB_ROOT=public. WordPress / plain PHP: WEB_ROOT=.
+# The code in the image is shared with nginx through the "code" volume (copied from the image the first time).
+# To deploy a NEW image version: Down, delete the "code" volume (Docker page > Volumes), then Up.
+services:
+  app:
+    image: \${PHP_IMAGE:?set PHP_IMAGE in .env (the image that runs php-fpm)}
+    restart: unless-stopped
+    volumes:
+      - code:\${APP_ROOT:-/var/www/html}
+  web:
+    image: nginx:alpine
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "\${HTTP_PORT:-8080}:80"
+    volumes:
+      - code:\${APP_ROOT:-/var/www/html}:ro
+    command:
+      - /bin/sh
+      - -c
+      - |
+        cat > /etc/nginx/conf.d/default.conf <<'EOF'
+        server {
+          listen 80;
+          root \${APP_ROOT:-/var/www/html}/\${WEB_ROOT:-public};
+          index index.php index.html;
+          client_max_body_size 64m;
+          location / {
+            try_files $$uri $$uri/ /index.php?$$query_string;
+          }
+          location ~ \\.php$$ {
+            fastcgi_pass app:9000;
+            include fastcgi_params;
+            fastcgi_param SCRIPT_FILENAME $$document_root$$fastcgi_script_name;
+            fastcgi_param DOCUMENT_ROOT $$document_root;
+            fastcgi_read_timeout 120s;
+          }
+          location ~ /\\.(?!well-known) {
+            deny all;
+          }
+        }
+        EOF
+        exec nginx -g 'daemon off;'
+volumes:
+  code:
+`, env: 'PHP_IMAGE=\nAPP_ROOT=/var/www/html\nWEB_ROOT=public\nHTTP_PORT=8080\n' },
   wordpress: { label: 'WordPress + MariaDB', yaml: 'services:\n  db:\n    image: mariadb:11\n    restart: unless-stopped\n    environment:\n      MARIADB_DATABASE: wordpress\n      MARIADB_USER: wordpress\n      MARIADB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}\n      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env}\n    volumes:\n      - dbdata:/var/lib/mysql\n  wordpress:\n    image: wordpress:latest\n    restart: unless-stopped\n    depends_on: [db]\n    ports:\n      - "8083:80"\n    environment:\n      WORDPRESS_DB_HOST: db\n      WORDPRESS_DB_NAME: wordpress\n      WORDPRESS_DB_USER: wordpress\n      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}\n    volumes:\n      - wpdata:/var/www/html\nvolumes:\n  dbdata:\n  wpdata:\n', env: 'DB_PASSWORD=change-me\nDB_ROOT_PASSWORD=change-me-too\n' },
 };
 
