@@ -432,6 +432,15 @@ echo "PHP $(php -r 'echo PHP_VERSION;') is ready; PHP-FPM runs as the nginx user
 if command -v aws >/dev/null 2>&1; then echo "AWS CLI is already installed: $(aws --version 2>&1 | head -1)"; else priv dnf -y install awscli-2 2>/dev/null || priv dnf -y install awscli; fi
 aws --version`);
   }
+  if (want('docker')) {
+    parts.push(`step "Installing Docker (Amazon Linux 2023 package)"
+if command -v docker >/dev/null 2>&1; then echo "Docker is already installed: $(docker --version 2>&1 | head -1)"; else priv dnf -y install docker; fi
+priv systemctl enable --now docker
+# let the SSH login user run docker without sudo (takes effect at its next login); the panel itself uses sudo and does not need this
+if [ "$(id -u)" != 0 ]; then priv usermod -aG docker "$(id -un)" || true; fi
+priv docker --version
+echo "Docker is running and starts at boot. Open the Docker page to see containers."`);
+  }
   if (want('mariadb')) {
     parts.push(`step "Installing MariaDB (local only)"
 priv dnf -y install mariadb1011-server mariadb1011 || priv dnf -y install mariadb105-server mariadb105

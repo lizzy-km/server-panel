@@ -666,7 +666,15 @@ function pageDocker() {
   }
   async function load() {
     const r = await api('/api/docker');
-    if (!r.available) { cBox.replaceChildren(h('div', { class: 'notice' }, `Docker is unavailable: ${r.error}`)); iBox.replaceChildren(); return; }
+    if (!r.available) {
+      cBox.replaceChildren(h('div', { class: 'notice' }, `Docker is unavailable: ${r.error}`,
+        r.notInstalled && isAdmin ? h('div', { style: { marginTop: '10px' } }, h('button', { class: 'sm', cmd: 'sudo dnf -y install docker && sudo systemctl enable --now docker',
+          onclick: async () => {
+            if (!(await confirmDialog('Install Docker?', 'Installs the docker package with dnf on this server and starts it at boot.', 'Install'))) return;
+            try { const j = await api('/api/provision/install', { method: 'POST', body: { tools: ['docker'] } }); logModal('Installing Docker', { url: `/api/jobs/log?id=${j.id}` }); } catch (e) { fail(e); }
+          } }, 'Install Docker')) : null));
+      iBox.replaceChildren(); return;
+    }
     cBox.replaceChildren(h('h2', {}, `Containers (${r.containers.length})`), dataTable({
       columns: [
         { key: 'name', label: 'Name' }, { key: 'image', label: 'Image' },
