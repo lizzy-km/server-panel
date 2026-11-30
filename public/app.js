@@ -716,6 +716,59 @@ function pageDocker() {
     if (!(await confirmDialog('Remove image?', ref, 'Remove'))) return;
     try { await api('/api/docker/image/remove', { method: 'POST', body: { image: ref } }); toast('Image removed'); load(); } catch (e) { fail(e); }
   }
+  function statsModal(c) {
+    const cpuChart = lineChart({ series: [{ color: '#2563eb', get: (p) => p.cpu }], max: (pts) => Math.max(10, ...pts.map((p) => p.cpu)) * 1.2, height: 110 });
+    const memChart = lineChart({ series: [{ color: '#16a34a', get: (p) => p.memPercent }], max: (pts) => Math.max(10, ...pts.map((p) => p.memPercent)) * 1.2, height: 110 });
+    const tiles = h('div', { class: 'row', style: { gap: '18px', flexWrap: 'wrap', marginBottom: '8px' } });
+    const top = h('pre', { class: 'out', style: { maxHeight: '22vh', overflow: 'auto' } }, '');
+    const body = h('div', {}, tiles, h('div', { class: 'muted' }, 'CPU %'), cpuChart.el, h('div', { class: 'muted', style: { marginTop: '6px' } }, 'Memory %'), memChart.el,
+      isAdmin ? h('div', { class: 'muted', style: { margin: '8px 0 4px' } }, 'Processes (docker top)') : null, isAdmin ? top : null);
+    const points = []; let stopped = false;
+    const close = modal(`Stats — ${c.name}`, body, { wide: true, actions: [{ label: 'Close', onclick: (x) => { stopped = true; x(); } }] });
+    const tile = (label, value) => h('div', {}, h('div', { class: 'muted', style: { fontSize: '12px' } }, label), h('div', { style: { fontWeight: 600 } }, value));
+    (async function loop() {
+      while (!stopped && document.body.contains(body)) {
+        try {
+          const r = await api(`/api/docker/stats?id=${encodeURIComponent(c.id)}`);
+          points.push(r); if (points.length > 90) points.shift();
+          cpuChart.update(points); memChart.update(points);
+          tiles.replaceChildren(tile('CPU', `${r.cpu.toFixed(2)}%`), tile('Memory', `${r.memUsage} (${r.memPercent.toFixed(1)}%)`), tile('Network I/O', r.netIO), tile('Disk I/O', r.blockIO), tile('Processes', String(r.pids)));
+          if (isAdmin) top.textContent = r.top || '';
+        } catch (e) { tiles.replaceChildren(h('div', { class: 'notice' }, e.message)); }
+        await new Promise((res) => setTimeout(res, 2000));
+      }
+    }());
+    return close;
+  }
+  function shellModal(c) {
+    const out = h('div', { class: 'terminal-out', style: { minHeight: '38vh', maxHeight: '55vh', overflow: 'auto' }, tabindex: 0 });
+    const input = h('input', { class: 'grow mono', placeholder: 'Run a command in the container (no TTY, 30 s timeout)…', autocomplete: 'off', spellcheck: false });
+    const shell = h('select', {}, h('option', { value: 'sh' }, 'sh'), h('option', { value: 'bash' }, 'bash'));
+    const user = h('input', { placeholder: 'user (default: image user)', style: { width: '170px' }, autocomplete: 'off' });
+    const prompt = h('span', { class: 'mono muted' }, '$');
+    let cwd = ''; const history = []; let hi = 0;
+    const line = (cls, text) => out.append(h('div', { class: cls }, text));
+    async function runIt() {
+      const cmd = input.value.trim(); if (!cmd) return;
+      history.push(cmd); hi = history.length; input.value = ''; line('cmd', `${cwd || ''}$ ${cmd}`); input.disabled = true;
+      try {
+        const r = await api('/api/docker/exec', { method: 'POST', body: { id: c.id, command: cmd, shell: shell.value, user: user.value.trim(), workdir: cwd } });
+        if (r.output) line('', r.output.replace(/\n$/, ''));
+        line('meta', `exit ${r.code ?? '?'} · ${r.ms} ms${r.timedOut ? ' · TIMED OUT' : ''}`);
+        if (r.cwd) { cwd = r.cwd; prompt.textContent = `${cwd} $`; }
+      } catch (e) { line('err', e.message); }
+      input.disabled = false; input.focus(); out.scrollTop = out.scrollHeight;
+    }
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') runIt();
+      else if (e.key === 'ArrowUp' && history.length) { hi = Math.max(0, hi - 1); input.value = history[hi]; e.preventDefault(); }
+      else if (e.key === 'ArrowDown') { hi = Math.min(history.length, hi + 1); input.value = history[hi] || ''; e.preventDefault(); }
+    });
+    line('meta', `docker exec in ${c.name}. Each command is a separate process (no TTY, so no vim/top); the folder you cd into is remembered. Every command is recorded in the audit log.`);
+    modal(`Shell — ${c.name}`, h('div', {}, h('div', { class: 'row', style: { gap: '8px', marginBottom: '8px' } }, 'Shell', shell, user), out,
+      h('div', { class: 'row', style: { marginTop: '8px', gap: '8px' } }, prompt, input, h('button', { class: 'primary', cmd: 'docker exec [-u <user>] [-w <dir>] <container> sh -c "<what you typed>"', onclick: runIt }, 'Run'))),
+      { wide: true, actions: [{ label: 'Clear', onclick: () => out.replaceChildren() }, { label: 'Close', onclick: (x) => x() }] });
+  }
   async function inspect(kind, name) {
     try { const r = await api(`/api/docker/inspect?kind=${kind}&name=${encodeURIComponent(name)}`); modal(`${kind} ${name}`, h('pre', { class: 'out' }, r.output), { wide: true, actions: [{ label: 'Close', onclick: (x) => x() }] }); } catch (e) { fail(e); }
   }
@@ -754,10 +807,12 @@ function pageDocker() {
       columns: [
         { key: 'name', label: 'Name' }, { key: 'image', label: 'Image' },
         { key: 'state', label: 'State', render: (c) => h('span', { class: 'badge ' + (c.state === 'running' ? 'ok' : c.state === 'exited' ? '' : 'warn') }, c.state) },
-        { key: 'status', label: 'Status' }, { key: 'cpu', label: 'CPU', num: true }, { key: 'mem', label: 'Memory', num: true }, { key: 'ports', label: 'Ports', wrap: true },
+        { key: 'status', label: 'Status' }, { key: 'cpu', label: 'CPU', num: true }, { key: 'mem', label: 'Memory', num: true }, { key: 'net', label: 'Net I/O', num: true }, { key: 'pids', label: 'PIDs', num: true }, { key: 'ports', label: 'Ports', wrap: true },
       ],
       rows: r.containers, empty: 'No containers',
       rowActions: (c) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+        c.state === 'running' ? h('button', { class: 'sm', cmd: `docker stats ${c.name}   # refreshed every 2 s` + (isAdmin ? `\ndocker top ${c.name}` : ''), onclick: () => statsModal(c) }, 'Stats') : null,
+        c.state === 'running' && isAdmin && state.features.exec ? h('button', { class: 'sm', cmd: `docker exec ${c.name} sh -c "<what you type>"`, onclick: () => shellModal(c) }, 'Shell') : null,
         isAdmin ? h('button', { class: 'sm', cmd: `docker logs --tail 500 --timestamps ${c.name}`, onclick: () => logs(c) }, 'Logs') : null,
         ...(isAdmin ? (c.state === 'running' ? [h('button', { class: 'sm', cmd: `docker restart ${c.name}`, onclick: () => dact(c.id, 'restart') }, 'Restart'), h('button', { class: 'sm danger', cmd: `docker stop ${c.name}`, onclick: () => dact(c.id, 'stop') }, 'Stop')]
           : [h('button', { class: 'sm', cmd: `docker start ${c.name}`, onclick: () => dact(c.id, 'start') }, 'Start'), h('button', { class: 'sm danger', cmd: `docker rm ${c.name}   # removes the stopped container (not its image)`, onclick: () => dact(c.id, 'rm') }, 'Remove')]) : [])),

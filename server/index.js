@@ -307,6 +307,13 @@ function createApp(overrides = {}) {
     return { id };
   });
 
+  scoped('GET', '/api/docker/stats', 'user', async (ctx) => ops.dockerStats(ctx.srv.host, q(ctx, 'id'), { withTop: ctx.user.role === 'admin' }));
+  scoped('POST', '/api/docker/exec', 'admin', async (ctx) => {
+    if (!config.enableExec) throw httpError(403, 'Command execution is disabled (PANEL_ENABLE_EXEC=false)');
+    const b = await readJson(ctx.req);
+    note(ctx, 'docker_exec', `${String(b.id || '')}${b.user ? ' as ' + b.user : ''}: ${String(b.command || '').slice(0, 500)}`);
+    return ops.dockerExec(ctx.srv.host, b);
+  });
   scoped('GET', '/api/docker/volumes', 'user', async (ctx) => ops.dockerVolumes(ctx.srv.host));
   scoped('GET', '/api/docker/networks', 'user', async (ctx) => ops.dockerNetworks(ctx.srv.host));
   scoped('GET', '/api/docker/inspect', 'admin', async (ctx) => ops.dockerInspect(ctx.srv.host, q(ctx, 'kind'), q(ctx, 'name')));
