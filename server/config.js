@@ -33,6 +33,7 @@ function loadConfig(env = process.env) {
     phpFpmPool: env.PANEL_PHP_FPM_POOL || '/etc/php-fpm.d/www.conf',
     backupRoot: env.PANEL_BACKUP_DIR || '/var/backups/panel/jobs',
     backupScriptDir: env.PANEL_BACKUP_SCRIPT_DIR || '/opt/panel-backups',
+    sshdMainFile: env.PANEL_SSHD_MAIN_FILE || '/etc/ssh/sshd_config',
     sshdDropinDir: env.PANEL_SSHD_DROPIN_DIR || '/etc/ssh/sshd_config.d',
     fail2banJailDir: env.PANEL_FAIL2BAN_JAIL_DIR || '/etc/fail2ban/jail.d',
     dnfAutomaticConf: env.PANEL_DNF_AUTOMATIC_CONF || '/etc/dnf/automatic.conf',

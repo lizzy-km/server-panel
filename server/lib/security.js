@@ -56,7 +56,7 @@ echo "client=\${SSH_CLIENT%% *}"
 const list = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
 
 class SecurityManager {
-  constructor({ servers, config, domains }) { Object.assign(this, { servers, config, domains }); }
+  constructor({ servers, config, domains, ssh }) { Object.assign(this, { servers, config, domains, ssh }); }
   hostOf(id) { return this.servers.entry(id).host; }
   cfg() { return { sshdDropinDir: this.config.sshdDropinDir, dnfAutomaticConf: this.config.dnfAutomaticConf, fail2banJailDir: this.config.fail2banJailDir }; }
 
@@ -108,49 +108,11 @@ class SecurityManager {
       if (permitRootLogin === 'no' && host.username === 'root') throw httpError(400, 'The panel connects as root, so root login cannot be disabled. Connect as another user with sudo first.');
       if (passwordAuth === 'no' && !(Number(f.ssh_keys) > 0)) throw httpError(400, `${host.username} has no key in ~/.ssh/authorized_keys, so turning passwords off could lock everyone out.`);
     }
-    // current drop-in lines (what an earlier hardening chose)
-    const dir = this.config.sshdDropinDir; const file = `${dir}/${DROPIN_NAME}`; const bak = `${dir}/.${DROPIN_NAME}.bak`; const confirm = `${dir}/.panel-ssh-confirm`;
-    const cur = await host.runPriv('cat', [file]);
-    const have = {};
-    for (const l of (cur.ok ? cur.stdout : '').split('\n')) { const m = l.match(/^(PermitRootLogin|PasswordAuthentication)\s+(\S+)/); if (m) have[m[1]] = m[2]; }
-    const want = { ...have };
-    if (permitRootLogin === 'no') want.PermitRootLogin = 'no'; else if (permitRootLogin === 'default') delete want.PermitRootLogin;
-    if (passwordAuth === 'no') want.PasswordAuthentication = 'no'; else if (passwordAuth === 'default') delete want.PasswordAuthentication;
-    const body = Object.keys(want).length ? `# Written by Server Panel. Remove this file (Security → SSH → restore defaults) to undo.\n${Object.entries(want).map(([k, v]) => `${k} ${v}`).join('\n')}\n` : '';
-    const delay = this.config.sshRollbackSeconds;
-    const script = `set -u
-${PRIV}
-USE_SUDO=${host.useSudo ? 1 : 0}
-DIR=${shq(dir)}; F=${shq(file)}; BAK=${shq(bak)}; CONFIRM=${shq(confirm)}
-priv mkdir -p "$DIR"
-priv rm -f "$CONFIRM"
-if [ -f "$F" ]; then priv cp -p "$F" "$BAK"; else priv rm -f "$BAK"; fi
-restore() { if [ -f "$BAK" ]; then priv cp -p "$BAK" "$F"; else priv rm -f "$F"; fi; }
-${body ? `printf '%s' ${shq(body)} | priv tee "$F" >/dev/null\npriv chmod 600 "$F"` : 'priv rm -f "$F"'}
-SSHD_BIN=$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)
-if ! OUT=$(priv "$SSHD_BIN" -t 2>&1); then restore; echo "@@STATE invalid"; echo "$OUT"; exit 1; fi
-EFF=$(priv "$SSHD_BIN" -T 2>/dev/null)
-${want.PermitRootLogin ? `printf '%s\\n' "$EFF" | grep -qix 'permitrootlogin ${want.PermitRootLogin}' || { restore; echo "@@STATE overridden"; echo "PermitRootLogin is overridden by another SSH config file"; exit 1; }` : ':'}
-${want.PasswordAuthentication ? `printf '%s\\n' "$EFF" | grep -qix 'passwordauthentication ${want.PasswordAuthentication}' || { restore; echo "@@STATE overridden"; echo "PasswordAuthentication is overridden by another SSH config file"; exit 1; }` : ':'}
-# the server undoes the change by itself unless the panel confirms that a NEW connection still works
-nohup setsid bash -c 'sleep ${delay}; if [ ! -e "'"$CONFIRM"'" ]; then if [ -f "'"$BAK"'" ]; then cp -p "'"$BAK"'" "'"$F"'"; else rm -f "'"$F"'"; fi; systemctl reload sshd 2>/dev/null || systemctl reload ssh 2>/dev/null; fi; rm -f "'"$CONFIRM"'" "'"$BAK"'"' >/dev/null 2>&1 < /dev/null &
-priv systemctl reload sshd 2>/dev/null || priv systemctl reload ssh
-echo "@@STATE applied"
-`;
-    const r = await host.run('bash', ['-s'], { stdin: script, timeout: 60000 });
-    const state = (r.stdout.match(/@@STATE (\w+)/) || [])[1];
-    if (state !== 'applied') throw httpError(400, `SSH settings were NOT changed: ${(r.stdout.replace(/@@STATE \w+\n?/, '') || r.stderr).trim().split('\n').slice(-2).join(' ') || 'sshd rejected them'}`);
-    // prove a brand-new connection still works, then cancel the automatic undo
-    let verified = true;
-    if (host.kind === 'ssh') {
-      try { host.disconnect(); await host.connect(); } catch { verified = false; }
-    }
-    if (verified) {
-      const c = await host.runPriv('touch', [confirm]);
-      if (!c.ok) verified = false;
-    }
-    if (!verified) throw httpError(502, `After the change the panel could not open a new SSH connection. The server will undo the change by itself within ${delay} seconds; reconnect then.`);
-    return { ok: true, permitRootLogin: want.PermitRootLogin || 'default', passwordAuth: want.PasswordAuthentication || 'default' };
+    const set = {}; const unset = [];
+    if (permitRootLogin === 'no') set.PermitRootLogin = 'no'; else if (permitRootLogin === 'default') unset.push('PermitRootLogin');
+    if (passwordAuth === 'no') set.PasswordAuthentication = 'no'; else if (passwordAuth === 'default') unset.push('PasswordAuthentication');
+    const r = await this.ssh.applySettings(serverId, { set, unset });
+    return { ok: true, permitRootLogin: r.managed.PermitRootLogin || 'default', passwordAuth: r.managed.PasswordAuthentication || 'default' };
   }
 
   // ------------------------------------------------------------------ firewall
