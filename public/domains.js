@@ -15,24 +15,29 @@ const verdictInfo = {
 
 // ---------------------------------------------------------------- nginx status card
 function nginxCard(onChange) {
-  const box = h('div', { class: 'card', style: { marginBottom: '14px' } });
+  const box = h('div', { class: 'strip', role: 'status' });
   async function load() {
     let s;
-    try { s = await api('/api/nginx/status'); } catch (e) { box.replaceChildren(h('h2', {}, 'nginx'), h('div', { class: 'notice' }, e.message)); return; }
+    try { s = await api('/api/nginx/status'); } catch (e) { box.className = 'strip bad'; box.replaceChildren(h('span', { class: 'grow' }, e.message)); return; }
     const admin = isAdminUser();
     const btn = (label, path, msg) => { const b = h('button', { class: 'sm', cmd: 'nginx -t   # checks the configuration first\nsystemctl reload nginx   # only if the check passed' }, label); b.onclick = act(b, async () => { const r = await api(path, { method: 'POST', body: {} }); toast(msg(r)); await load(); if (onChange) onChange(); }); return b; };
     if (!s.installed) {
-      box.replaceChildren(h('h2', {}, 'nginx'), h('div', { class: 'alert' }, 'nginx is not installed on this server. '), h('a', { href: '#/deploy' }, 'Install it from Deploy → Server readiness'));
+      box.className = 'strip warn';
+      box.replaceChildren(h('span', { class: 'grow' }, 'nginx is not installed on this server. '), h('a', { href: '#/deploy' }, 'Install it from Deploy → Server setup'));
       return;
     }
+    const bad = !s.active || !s.configOk;
+    box.className = 'strip' + (bad ? ' bad' : '');
     box.replaceChildren(
-      h('h2', {}, 'nginx', h('span', { class: 'row' }, admin ? h('button', { class: 'sm', cmd: 'panel: opens the files in /etc/nginx for editing. Saving runs nginx -t and rolls back if it fails.', onclick: () => nginxFilesDialog(load) }, 'Edit config files…') : null, admin ? btn('Test & reload', '/api/nginx/reload', () => 'Configuration is valid and nginx was reloaded') : null)),
+      h('span', { class: 'label' }, 'nginx'),
       h('div', { class: 'chips' },
         h('span', { class: 'chip ' + (s.active ? 'ok' : 'bad') }, s.active ? '✓ running' : '✕ not running', h('span', { class: 'muted' }, ` v${s.version}`)),
         h('span', { class: 'chip ' + (s.configOk ? 'ok' : 'bad') }, s.configOk ? '✓ config valid' : '✕ config invalid'),
-        h('span', { class: 'chip ' + (s.renewalTimer ? 'ok' : 'bad') }, s.renewalTimer ? '✓ certificate auto-renewal on' : '✕ certificate auto-renewal off')),
-      !s.configOk ? h('pre', { class: 'out', style: { marginTop: '10px' } }, s.configOutput) : null,
-      !s.renewalTimer ? h('div', { class: 'muted', style: { marginTop: '8px', fontSize: '12.5px' } }, 'Install certbot from Deploy → Server readiness to enable the twice-daily renewal timer.') : null);
+        h('span', { class: 'chip ' + (s.renewalTimer ? 'ok' : 'bad'), title: s.renewalTimer ? '' : 'Install certbot from Deploy → Server setup to enable the twice-daily renewal timer.' }, s.renewalTimer ? '✓ certificate auto-renewal on' : '✕ certificate auto-renewal off')),
+      h('span', { class: 'grow' }),
+      admin ? h('button', { class: 'sm', cmd: 'panel: opens the files in /etc/nginx for editing. Saving runs nginx -t and rolls back if it fails.', onclick: () => nginxFilesDialog(load) }, 'Edit config files…') : null,
+      admin ? btn('Test & reload', '/api/nginx/reload', () => 'Configuration is valid and nginx was reloaded') : null,
+      !s.configOk ? h('pre', { class: 'out' }, s.configOutput) : null);
   }
   load();
   return box;
@@ -104,7 +109,7 @@ function discoveryCard(onAdopted) {
     if (!rows.length) { box.classList.add('hidden'); return; }
     box.classList.remove('hidden');
     box.replaceChildren(h('h2', {}, `Existing nginx sites found on this server (${rows.length})`),
-      h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'These files were not created by the panel. Adding one keeps the file exactly as it is (same name, same content): you get DNS and HTTPS checks, certificate status and a validated editor, and nothing is rewritten.'),
+      h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'These files were not created by the panel. Adding one keeps the file exactly as it is: you get DNS and HTTPS checks, certificate status and a validated editor.'),
       dataTable({
         columns: [
           { key: 'names', label: 'Domains', render: (x) => x.names.join(', ') },
@@ -253,7 +258,7 @@ function pageDomains() {
     });
   };
   return h('div', {}, pageHeader('Domains', `nginx sites, HTTPS certificates and DNS checks on ${(currentServer() || {}).name || 'this server'}`, admin ? h('button', { class: 'primary', cmd: 'panel: opens the form. Nothing runs until you press Add domain inside it.', onclick: add }, 'Add domain') : null),
-    nginxCard(() => load().catch(() => {})), admin ? discoveryCard((site) => { location.hash = `#/domains/${site.id}`; }) : '', box);
+    nginxCard(() => load().catch(() => {})), box, admin ? discoveryCard((site) => { location.hash = `#/domains/${site.id}`; }) : '');
 }
 
 // ---------------------------------------------------------------- detail page

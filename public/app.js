@@ -171,19 +171,20 @@ function sortable(rows, key, dir) {
 function dataTable({ columns, rows, sort, rowActions, filterText, empty = 'Nothing to show' }) {
   const keyOf = (c) => c.key;
   const head = h('tr', {}, columns.map((c) => h('th', {
-    class: (c.num ? 'num ' : '') + (c.sortable === false ? '' : 'sortable'),
-    onclick: c.sortable === false ? null : () => sort.onSort(keyOf(c)),
+    class: (c.num ? 'num ' : '') + (c.sortable === false || !sort ? '' : 'sortable'),
+    onclick: c.sortable === false || !sort ? null : () => sort.onSort(keyOf(c)),
   }, c.label, sort && sort.key === keyOf(c) ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : '')), rowActions ? h('th', {}) : null);
   const needle = (filterText || '').toLowerCase();
   let data = rows;
   if (needle) data = data.filter((r) => columns.some((c) => String(r[c.key] ?? '').toLowerCase().includes(needle)));
   if (sort) data = sortable(data, sort.key, sort.dir);
   if (!data.length) return h('div', { class: 'empty' }, empty);
-  return h('div', { class: 'tablewrap' }, h('table', {},
+  // `stack`: on narrow screens every row becomes a small card (first column = title, other cells labelled) instead of scrolling sideways
+  return h('div', { class: 'tablewrap' }, h('table', { class: 'stack' },
     h('thead', {}, head),
     h('tbody', {}, data.map((r) => h('tr', {},
-      columns.map((c) => h('td', { class: (c.num ? 'num ' : '') + (c.wrap ? 'wrap' : '') }, c.render ? c.render(r) : r[c.key])),
-      rowActions ? h('td', { class: 'num' }, rowActions(r)) : null)))));
+      columns.map((c) => h('td', { class: (c.num ? 'num ' : '') + (c.wrap ? 'wrap' : ''), 'data-label': c.label }, c.render ? c.render(r) : r[c.key])),
+      rowActions ? h('td', { class: 'num cell-actions' }, rowActions(r)) : null)))));
 }
 
 // ---------------------------------------------------------------- charts
