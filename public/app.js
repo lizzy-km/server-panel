@@ -353,6 +353,42 @@ function authScreen(setup) {
     h('p', { class: 'muted' }, setup ? 'Create the first administrator. Use at least 10 characters.' : 'Sign in to continue.'), form));
 }
 
+/** Reboot the selected server: typed confirmation, then wait until it answers again. */
+function rebootDialog() {
+  const srv = currentServer();
+  if (!srv) return;
+  const name = srv.name;
+  const input = h('input', { autocomplete: 'off', placeholder: name });
+  const err = h('div', { class: 'alert crit hidden', role: 'alert' });
+  const go = h('button', { class: 'danger', disabled: true, cmd: 'systemctl reboot   # started 3 seconds after you confirm, so this page gets its answer first\n# the panel then waits and reconnects when the server is back (usually 30-90 seconds)' }, 'Reboot now');
+  input.oninput = () => { go.disabled = input.value !== name; };
+  go.onclick = act(go, async () => {
+    err.classList.add('hidden');
+    try { await api('/api/server/reboot', { method: 'POST', body: { confirm: input.value } }); } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); return; }
+    close(); waitForReboot(name);
+  });
+  const close = modal(`Reboot ${name}?`, h('div', {}, err,
+    h('p', {}, 'The whole server restarts. Websites and apps on it are unavailable for about a minute, running requests are cut, and your SSH sessions end. Services that start on boot come back by themselves.'),
+    h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Check the Services page first: anything not enabled to start on boot will stay stopped.'),
+    h('div', { class: 'field' }, h('label', {}, `Type ${name} to confirm`), input),
+    h('div', { class: 'actions' }, h('button', { onclick: () => close() }, 'Cancel'), go)));
+}
+
+function waitForReboot(name) {
+  const msg = h('div', {}, 'Waiting for the server to go down…');
+  let stopped = false; const t0 = Date.now();
+  const close = modal(`Rebooting ${name}`, h('div', {}, msg, h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'This page reconnects by itself. Usually 30–90 seconds.')), { actions: [{ label: 'Stop waiting', onclick: (c) => { stopped = true; c(); } }] });
+  (async () => {
+    let wentDown = false;
+    await new Promise((r) => setTimeout(r, 6000));
+    while (!stopped && Date.now() - t0 < 10 * 60 * 1000) {
+      try { await api('/api/system'); if (wentDown || Date.now() - t0 > 90000) { close(); toast(`${name} is back online`); if (typeof render === 'function') render(); return; } msg.textContent = 'The server still answers (the reboot may not have started yet)…'; }
+      catch { wentDown = true; msg.textContent = `The server is restarting… ${Math.round((Date.now() - t0) / 1000)} s`; }
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+  })();
+}
+
 function twoStepSection() {
   const box = h('div', { style: { marginTop: '16px', paddingTop: '12px', borderTop: '1px solid var(--border, #ddd)' } });
   const paint = () => {
@@ -417,7 +453,7 @@ function pageDashboard() {
   const cores = h('div', { class: 'cores' });
   const disksBox = h('div', {});
   const infoBox = h('div', {});
-  const header = pageHeader('Dashboard', 'Live system overview');
+  const header = pageHeader('Dashboard', 'Live system overview', state.user.role === 'admin' && (currentServer() || {}).kind === 'ssh' ? h('button', { class: 'danger', cmd: 'systemctl reboot   # after you type the server name to confirm', onclick: rebootDialog }, 'Reboot server…') : null);
   root.append(header, alertsBox, stats,
     h('div', { class: 'grid g2', style: { marginTop: '14px' } },
       h('div', { class: 'card' }, h('h2', {}, 'CPU usage'), cpuChart.el),
@@ -589,7 +625,7 @@ function pagePackages() {
   function draw() {
     if (!data) return;
     banner.replaceChildren();
-    if (data.rebootRequired) banner.append(h('div', { class: 'alert' }, '⚠ A reboot is recommended (core packages were updated since boot).'));
+    if (data.rebootRequired) banner.append(h('div', { class: 'alert' }, '⚠ A reboot is recommended (core packages were updated since boot). ', isAdmin && (currentServer() || {}).kind === 'ssh' ? h('button', { class: 'sm danger', cmd: 'systemctl reboot   # after you type the server name to confirm', onclick: rebootDialog }, 'Reboot server…') : null));
     if (data.error) { box.replaceChildren(h('div', { class: 'notice' }, data.error)); return; }
     secBtn.disabled = !data.securityCount; allBtn.disabled = !data.updates.length;
     box.replaceChildren(h('h2', {}, `${data.updates.length} update${data.updates.length === 1 ? '' : 's'} available`, h('span', { class: 'muted' }, `${data.securityCount} security`)),

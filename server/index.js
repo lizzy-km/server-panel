@@ -16,6 +16,7 @@ const { LaravelManager } = require('./lib/laravel');
 const { DatabaseManager } = require('./lib/databases');
 const { BackupManager } = require('./lib/backups');
 const { SecurityManager } = require('./lib/security');
+const power = require('./lib/power');
 const { summarizeFile } = require('./lib/nginxparse');
 const { readBody } = require('./lib/http');
 
@@ -732,6 +733,16 @@ function createApp(overrides = {}) {
     const j = jobOf(ctx, b.id);
     const r = await backups.restore(j.id, b);
     note(ctx, 'backup_restore', `${j.name} ${b.run} ${b.file}${b.inPlace ? ' (in place)' : ''}`);
+    return r;
+  });
+
+  // --- restart the whole server (admin, name must be typed) ---
+  scoped('POST', '/api/server/reboot', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const name = ctx.srv.host.name;
+    if (String(b.confirm || '') !== name) throw httpError(400, `Type the server name (${name}) to confirm the reboot`);
+    const r = await power.reboot(ctx.srv.host);
+    note(ctx, 'server_reboot', name);
     return r;
   });
 

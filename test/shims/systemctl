@@ -38,6 +38,7 @@ case "$cmd" in
     envs=$(sed -n 's/^Environment=//p' "$f" | tr '\n' ' ')
     setsid nohup bash -c 'cd "$1" || exit 1; for kv in $2; do export "$kv"; done; set -a; [ -f "$3" ] && . "$3"; set +a; exec "$4"' _ "$wd" "$envs" "$envf" "$ex" >"$STATE/$unit.log" 2>&1 < /dev/null &
     echo $! > "$STATE/$unit.pid";;
+  reboot) echo "reboot $(date +%s)" >> "$STATE/reboot.log"; exit 0;;
   list-units|list-unit-files) ;;
   *) echo "shim: unsupported systemctl $cmd" >&2; exit 1;;
 esac
