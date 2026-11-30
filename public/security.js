@@ -4,12 +4,13 @@
 function pageSecurity() {
   const root = h('div', {});
   const body = h('div', {});
+  let tabId = 'checkup';
   root.append(pageHeader('Security', `Checkup and protection for ${(currentServer() || {}).name || 'this server'}`, h('button', { cmd: 'sshd -T   # effective SSH settings\nfirewall-cmd --state; firewall-cmd --list-all\nfail2ban-client status sshd\nsystemctl is-enabled dnf-automatic.timer\nawk -F: \'$3==0\' /etc/passwd; awk -F: \'$2==""\' /etc/shadow\njournalctl -u sshd --since \'24 hours ago\' | grep \'Failed password\'', onclick: () => load() }, 'Check again')), body);
 
   const post = async (path, payload, okMsg, pending) => {
     try { toast(pending || 'Working…'); await api(path, { method: 'POST', body: payload }); toast(okMsg); await load(); } catch (e) { fail(e); }
   };
-  const statusBadge = (s) => h('span', { class: `badge ${s === 'ok' ? 'ok' : s === 'bad' ? 'crit' : 'warn'}` }, s === 'ok' ? 'OK' : s === 'bad' ? 'fix now' : 'recommended');
+  const statusBadge = (s) => h('span', { class: `badge ${s === 'ok' ? 'ok' : s === 'bad' ? 'bad' : 'warn'}` }, s === 'ok' ? 'OK' : s === 'bad' ? 'fix now' : 'recommended');
 
   async function load() {
     body.replaceChildren(h('div', { class: 'muted' }, 'Checking the server…'));
@@ -32,8 +33,8 @@ function pageSecurity() {
     };
     const bad = s.checks.filter((c) => c.status === 'bad').length; const warn = s.checks.filter((c) => c.status === 'warn').length;
     const summary = h('div', { class: `alert ${bad ? 'crit' : warn ? 'warn' : 'ok'}` }, bad ? `${bad} thing(s) need attention now` : warn ? `No urgent problems; ${warn} recommendation(s) below` : 'Everything checked looks good');
-    const checks = h('div', { class: 'card' }, h('h2', {}, 'Checkup'), summary, ...s.checks.map((c) => h('div', { class: 'row', style: { justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--border, #e5e7eb)' } },
-      h('div', {}, h('div', {}, h('strong', {}, c.title), ' ', statusBadge(c.status)), h('div', { class: 'muted', style: { fontSize: '12.5px' } }, c.detail)),
+    const checks = h('div', { class: 'card' }, h('h2', {}, 'Checkup'), ...s.checks.map((c) => h('div', { class: 'check-row' },
+      h('div', { class: 't' }, h('div', {}, h('strong', {}, c.title), ' ', statusBadge(c.status)), h('div', { class: 'muted', style: { fontSize: '12.5px' } }, c.detail)),
       c.fix && fixes[c.fix] ? h('button', { class: 'sm primary', cmd: fixCmds[c.fix], onclick: () => fixes[c.fix]() }, 'Fix it') : null)));
 
     // ---- ssh
@@ -79,7 +80,19 @@ function pageSecurity() {
     const atk = h('div', { class: 'card' }, h('h2', {}, 'Recent login attempts (24 h)'), h('div', {}, `${s.attacks.count} failed attempt(s).`),
       s.attacks.top.length ? dataTable({ columns: [{ key: 'ip', label: 'Address' }, { key: 'count', label: 'Attempts' }], rows: s.attacks.top, empty: '' }) : null);
 
-    body.replaceChildren(checks, sshCard, fwCard, f2Card, auCard, atk);
+    // status banner above tabs; each tab carries a coloured dot so problems are visible without opening it
+    const dot = (st) => h('span', { class: 'sdot ' + st, 'aria-hidden': 'true' });
+    const chk = (fix, dflt = 'warn') => (s.checks.find((c) => c.fix === fix) || {}).status || dflt;
+    const worst = (...l) => (l.includes('bad') ? 'bad' : l.includes('warn') ? 'warn' : 'ok');
+    const labelOf = (text, st) => h('span', {}, text, dot(st));
+    const defs = [
+      { id: 'checkup', label: labelOf('Checkup', bad ? 'bad' : warn ? 'warn' : 'ok'), render: () => checks },
+      { id: 'firewall', label: labelOf('Firewall', fw.running ? 'ok' : chk('firewall')), render: () => fwCard },
+      { id: 'ssh', label: labelOf('SSH access', worst(chk('ssh-root', 'ok'), chk('ssh-password', 'ok'))), render: () => sshCard },
+      { id: 'login', label: labelOf('Login blocking', f2.active && f2.jail ? 'ok' : chk('fail2ban')), render: () => h('div', { class: 'grid' }, f2Card, atk) },
+      { id: 'updates', label: labelOf('Automatic updates', au.enabled ? 'ok' : chk('auto-updates')), render: () => auCard },
+    ];
+    body.replaceChildren(summary, tabs(defs, tabId, (id) => { tabId = id; }));
   }
   load().catch(fail);
   return root;
