@@ -1068,11 +1068,13 @@ const COMPOSE_TEMPLATES = {
   phpfpm: { label: 'PHP-FPM app + nginx (your image on port 9000)', yaml: `# Your image runs PHP-FPM (port 9000, FastCGI: browsers cannot open it); nginx in front serves the site.
 # Set PHP_IMAGE, APP_ROOT, WEB_ROOT and HTTP_PORT in .env below. Laravel: WEB_ROOT=public. WordPress / plain PHP: WEB_ROOT=.
 # The code in the image is shared with nginx through the "code" volume (copied from the image the first time).
+# Everything in .env is also passed to the PHP container as environment variables: put your app settings there (APP_KEY, DB_*, ...).
 # To deploy a NEW image version: Down, delete the "code" volume (Docker page > Volumes), then Up.
 services:
   app:
     image: \${PHP_IMAGE:?set PHP_IMAGE in .env (the image that runs php-fpm)}
     restart: unless-stopped
+    env_file: .env
     volumes:
       - code:\${APP_ROOT:-/var/www/html}
   web:
@@ -1111,7 +1113,7 @@ services:
         exec nginx -g 'daemon off;'
 volumes:
   code:
-`, env: 'PHP_IMAGE=\nAPP_ROOT=/var/www/html\nWEB_ROOT=public\nHTTP_PORT=8080\n' },
+`, env: 'PHP_IMAGE=\nAPP_ROOT=/var/www/html\nWEB_ROOT=public\nHTTP_PORT=8080\n\n# Settings for your app (Laravel examples; remove the # to use). Get a key with:  php artisan key:generate --show\n# APP_ENV=production\n# APP_DEBUG=false\n# APP_KEY=base64:...\n# SESSION_DRIVER=file\n# CACHE_STORE=file\n' },
   wordpress: { label: 'WordPress + MariaDB', yaml: 'services:\n  db:\n    image: mariadb:11\n    restart: unless-stopped\n    environment:\n      MARIADB_DATABASE: wordpress\n      MARIADB_USER: wordpress\n      MARIADB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}\n      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env}\n    volumes:\n      - dbdata:/var/lib/mysql\n  wordpress:\n    image: wordpress:latest\n    restart: unless-stopped\n    depends_on: [db]\n    ports:\n      - "8083:80"\n    environment:\n      WORDPRESS_DB_HOST: db\n      WORDPRESS_DB_NAME: wordpress\n      WORDPRESS_DB_USER: wordpress\n      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}\n    volumes:\n      - wpdata:/var/www/html\nvolumes:\n  dbdata:\n  wpdata:\n', env: 'DB_PASSWORD=change-me\nDB_ROOT_PASSWORD=change-me-too\n' },
 };
 

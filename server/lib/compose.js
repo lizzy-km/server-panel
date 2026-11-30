@@ -103,18 +103,21 @@ D=${shq(dir)}
 ${create ? '[ ! -e "$D" ] || { echo "A project with this name already exists"; exit 9; }' : '[ -f "$D/compose.yaml" ] || { echo "Project not found"; exit 9; }'}
 mkdir -p "$D"
 umask 077
-printf %s ${shq(b64(yaml))} | base64 -d > "$D/compose.yaml.new"
-printf %s ${shq(b64(env))} | base64 -d > "$D/.env.new"
+# validate in a staging folder that holds the files under their REAL names, so ./.env, env_file: .env and variable references resolve against the NEW contents
+STAGE=$(mktemp -d "$D/.stage.XXXXXX")
+trap 'rm -rf "$STAGE"' EXIT
+printf %s ${shq(b64(yaml))} | base64 -d > "$STAGE/compose.yaml"
+printf %s ${shq(b64(env))} | base64 -d > "$STAGE/.env"
 VALID=skipped
 if docker compose version >/dev/null 2>&1; then
-  if ! OUT=$(cd "$D" && docker compose -p ${shq(name)} -f compose.yaml.new --env-file .env.new config -q 2>&1); then
-    rm -f "$D/compose.yaml.new" "$D/.env.new"; ${create ? 'rmdir "$D" 2>/dev/null || true;' : ''}
-    printf '%s\\n' "$OUT"; exit 8
+  if ! OUT=$(cd "$STAGE" && docker compose -p ${shq(name)} config -q 2>&1); then
+    rm -rf "$STAGE"; ${create ? 'rmdir "$D" 2>/dev/null || true;' : ''}
+    printf '%s\\n' "$OUT" | sed "s#$STAGE/##g"; exit 8
   fi
   VALID=ok
 fi
-mv "$D/compose.yaml.new" "$D/compose.yaml"
-mv "$D/.env.new" "$D/.env"
+mv "$STAGE/compose.yaml" "$D/compose.yaml"
+mv "$STAGE/.env" "$D/.env"
 chmod 644 "$D/compose.yaml"; chmod 600 "$D/.env"
 echo "validated=$VALID"
 `;

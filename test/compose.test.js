@@ -57,3 +57,16 @@ test('compose: the Docker Compose installer script is valid bash and verifies it
   assert.equal(spawnSync('bash', ['-n', f]).status, 0);
   for (const needle of ['docker-compose-plugin', 'sha256sum', 'checksum mismatch', 'cli-plugins/docker-compose']) assert.ok(sc.includes(needle), needle);
 });
+
+test('compose: files are validated in a staging folder under their real names (env_file: .env and a new .env must resolve)', async () => {
+  let script = '';
+  const host = { runPriv: async (c, a, o) => { script = o.stdin; return { ok: true, code: 0, stdout: 'validated=ok\n', stderr: '' }; } };
+  await cm.saveFiles(host, 'shop', { yaml: 'services:\n  a:\n    image: x\n    env_file: .env\n', env: 'A=1\n', create: true });
+  assert.match(script, /STAGE=\$\(mktemp -d "\$D\/\.stage\.XXXXXX"\)/);
+  assert.match(script, /"\$STAGE\/compose\.yaml"/);
+  assert.match(script, /"\$STAGE\/\.env"/);
+  assert.ok(!/\.env\.new|compose\.yaml\.new/.test(script), 'no more *.new names that a relative .env reference cannot find');
+  assert.match(script, /trap 'rm -rf "\$STAGE"' EXIT/);
+  const f = path.join(tmp('stage-'), 's.sh'); fs.writeFileSync(f, script);
+  assert.equal(spawnSync('bash', ['-n', f]).status, 0);
+});

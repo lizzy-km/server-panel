@@ -25,6 +25,8 @@ test('compose templates: PHP-FPM + nginx escapes nginx variables for compose and
   // a single $ before an nginx variable would be eaten by compose interpolation
   const nginxPart = y.slice(y.indexOf('server {'), y.indexOf('EOF\n        exec'));
   assert.ok(!/(^|[^$])\$(uri|query_string|document_root|fastcgi_script_name)\b/.test(nginxPart), 'nginx variables are written as $$name');
+  assert.match(y, /env_file: \.env/, 'the app container receives the settings from .env');
+  assert.match(T.phpfpm.env, /# APP_DEBUG=false/);
   assert.match(T.phpfpm.env, /^PHP_IMAGE=$/m);
   assert.match(T.phpfpm.env, /WEB_ROOT=public/);
 });
