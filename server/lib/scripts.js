@@ -337,6 +337,8 @@ echo "@@PHPHAVE $(php -r 'echo PHP_VERSION;' 2>/dev/null || true)"
 
 const TOOLS_CHECK = `
 ver() { "$@" 2>&1 | head -1; }
+# the JVM prints 'Picked up JAVA_TOOL_OPTIONS: ...' (and _JAVA_OPTIONS / JDK_JAVA_OPTIONS) before the real output when those are set
+nopick() { grep -v '^Picked up'; }
 chk() { p=$(command -v "$1" 2>/dev/null) || { echo "$1=missing"; return; }; echo "$1=$2"; }
 chk git "$(git --version 2>&1 | awk '{print $3}')"
 chk node "$(node --version 2>&1 | head -1)"
@@ -345,13 +347,13 @@ chk nginx "$(nginx -v 2>&1 | head -1 | sed 's#.*/##' | awk '{print $1}')"
 chk certbot "$(certbot --version 2>&1 | head -1 | awk '{print $2}')"
 chk curl "$(curl --version 2>&1 | head -1 | awk '{print $2}')"
 chk openssl "$(openssl version 2>&1 | head -1 | awk '{print $2}')"
-chk java "$(java -version 2>&1 | head -1 | sed 's/.*"\\(.*\\)".*/\\1/')"
+chk java "$(java -version 2>&1 | nopick | head -1 | sed 's/.*"\\(.*\\)".*/\\1/')"
 chk dotnet "$(dotnet --version 2>&1 | head -1)"
 chk php "$(php -r 'echo PHP_VERSION;' 2>/dev/null)"
 chk composer "$(composer --version 2>/dev/null | head -1 | awk '{print $3}')"
 chk go "$(go version 2>&1 | awk '{print $3}')"
 chk python3 "$(python3 --version 2>&1 | awk '{print $2}')"
-chk mvn "$(mvn -v 2>&1 | head -1 | awk '{print $3}')"
+chk mvn "$(mvn -v 2>&1 | nopick | head -1 | awk '{print $3}')"
 echo "nginx_active=$(systemctl is-active nginx 2>/dev/null || echo inactive)"
 echo "certbot_timer=$(systemctl is-active certbot-renew.timer 2>/dev/null || echo inactive)"
 echo "fpm_unit=$(systemctl list-unit-files --type=service --no-legend --plain 2>/dev/null | awk '{print $1}' | grep -E '^php.*fpm' | head -1)"

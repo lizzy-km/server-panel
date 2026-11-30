@@ -479,3 +479,13 @@ test('docker: installable from the panel, script is valid bash and installs/enab
   assert.equal(spawnSync('bash', ['-n', path.join(dir, 'd.sh')]).status, 0);
   for (const needle of ['dnf -y install docker', 'systemctl enable --now docker', 'usermod -aG docker']) assert.ok(script.includes(needle), needle);
 });
+
+test('tool check: the JVM "Picked up JAVA_TOOL_OPTIONS" banner is not mistaken for a version', () => {
+  const bin = tmp('fakebin-');
+  fs.writeFileSync(path.join(bin, 'java'), '#!/bin/sh\necho "Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyHost=127.0.0.1 -Dx=y" >&2\necho \'openjdk version "21.0.4" 2024-07-16\' >&2\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'mvn'), '#!/bin/sh\necho "Picked up JAVA_TOOL_OPTIONS: -Dx=y" >&2\necho "Apache Maven 3.9.6 (abc)"\n', { mode: 0o755 });
+  const r = spawnSync('bash', ['-c', S.TOOLS_CHECK], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  const out = Object.fromEntries(r.stdout.split('\n').filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+  assert.equal(out.java, '21.0.4');
+  assert.equal(out.mvn, '3.9.6');
+});
