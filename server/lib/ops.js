@@ -84,6 +84,71 @@ async function dockerLogs(host, id, lines = 200) {
   return { output: (r.stdout + r.stderr).slice(-500_000) };
 }
 
+
+// ---- create images / containers ----
+const IMAGE_REF_RE = /^[a-zA-Z0-9][a-zA-Z0-9._\/:@-]{0,254}$/;
+const PORT_RE = /^((\d{1,3}\.){3}\d{1,3}:)?\d{1,5}:\d{1,5}(\/(tcp|udp))?$/;
+const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*=[^\0\r\n]*$/;
+const VOLUME_RE = /^(\/[^:\0\r\n]*|[a-zA-Z0-9][a-zA-Z0-9_.-]*):\/[^:\0\r\n]*(:(ro|rw))?$/;
+const RESTART_POLICIES = ['no', 'always', 'unless-stopped', 'on-failure'];
+const lines = (v) => (Array.isArray(v) ? v : String(v || '').split('\n')).map((x) => String(x).trim()).filter(Boolean);
+const imageRef = (v) => {
+  const r = String(v || '').trim();
+  if (!IMAGE_REF_RE.test(r)) throw httpError(400, 'Invalid image name (example: nginx:alpine or ghcr.io/owner/app:1.2)');
+  return r;
+};
+
+/** Validated `docker run`/`docker create` argument list (no shell involved: every value is its own argument). */
+function dockerRunArgs(spec) {
+  const image = imageRef(spec.image);
+  const args = [spec.start === false ? 'create' : 'run'];
+  if (spec.start !== false) args.push('-d');
+  const name = String(spec.name || '').trim();
+  if (name) { if (!DOCKER_ID_RE.test(name)) throw httpError(400, 'Invalid container name (letters, digits, _ . -)'); args.push('--name', name); }
+  const restart = String(spec.restart || 'unless-stopped');
+  if (!RESTART_POLICIES.includes(restart)) throw httpError(400, 'Invalid restart policy');
+  args.push('--restart', restart);
+  for (const p of lines(spec.ports)) { if (!PORT_RE.test(p)) throw httpError(400, `Invalid port mapping "${p}" (use hostPort:containerPort, e.g. 8080:80 or 127.0.0.1:8080:80)`); args.push('-p', p); }
+  for (const e of lines(spec.env)) { if (!ENV_RE.test(e)) throw httpError(400, `Invalid environment variable "${e}" (use NAME=value)`); args.push('-e', e); }
+  for (const v of lines(spec.volumes)) { if (!VOLUME_RE.test(v)) throw httpError(400, `Invalid volume "${v}" (use /host/path:/container/path[:ro] or volume-name:/container/path)`); args.push('-v', v); }
+  args.push(image);
+  const cmd = String(spec.command || '').trim();
+  if (cmd) { if (/[\0\r\n]/.test(cmd)) throw httpError(400, 'Invalid command'); args.push(...cmd.split(/\s+/)); }
+  return args;
+}
+
+async function dockerRun(host, spec) {
+  const args = dockerRunArgs(spec || {});
+  const r = await host.runPriv('docker', args, { timeout: 10 * 60 * 1000 });
+  if (!r.ok) throw httpError(400, (r.stderr || 'docker failed').trim().slice(-800));
+  return { ok: true, id: r.stdout.trim().split('\n').pop().slice(0, 12) };
+}
+
+async function dockerRemoveImage(host, ref) {
+  const r = await host.runPriv('docker', ['rmi', imageRef(ref)], { timeout: 60000 });
+  if (!r.ok) throw httpError(400, (r.stderr || 'docker failed').trim().slice(-800));
+  return { ok: true };
+}
+
+/** Bash script (run as a live job) that pulls an image, or builds one from pasted Dockerfile text / a git URL. */
+function dockerImageScript({ useSudo }, spec) {
+  const { shq } = require('./host');
+  const sudo = useSudo ? 'sudo -n ' : '';
+  const head = `set -e\ncommand -v docker >/dev/null 2>&1 || { echo "!! Docker is not installed on this server"; exit 1; }\n`;
+  if (spec.action === 'pull') return `${head}${sudo}docker pull ${shq(imageRef(spec.image))}\necho "Done."\n`;
+  const tag = imageRef(spec.tag);
+  if (spec.source === 'git') {
+    const url = String(spec.gitUrl || '').trim();
+    if (!/^https:\/\/[^\s'"`$\\]{3,500}$/.test(url)) throw httpError(400, 'Git URL must be an https:// address (optionally ending in #branch)');
+    return `${head}command -v git >/dev/null 2>&1 || { echo "!! git is not installed on this server"; exit 1; }\n${sudo}docker build --progress=plain -t ${shq(tag)} ${shq(url)}\necho "Done."\n`;
+  }
+  const text = String(spec.dockerfile || '');
+  if (!/^\s*(FROM|ARG)\s/im.test(text)) throw httpError(400, 'The Dockerfile must contain a FROM line');
+  if (text.length > 64 * 1024) throw httpError(400, 'Dockerfile is too large (64 KB max)');
+  const b64 = Buffer.from(text, 'utf8').toString('base64');
+  return `${head}printf %s ${shq(b64)} | base64 -d | ${sudo}docker build --progress=plain -t ${shq(tag)} -\necho "Done."\n`;
+}
+
 // ======================= Files =======================
 
 class FileManager {
@@ -297,7 +362,7 @@ async function writeCrontab(host, content) {
 
 module.exports = {
   listServices, serviceAction, serviceStatus, parseUnits, UNIT_RE,
-  dockerOverview, dockerAction, dockerLogs,
+  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript,
   FileManager, LogReader, filterLines,
   readCrontab, writeCrontab, validateCrontab,
 };

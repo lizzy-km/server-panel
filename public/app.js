@@ -664,6 +664,56 @@ function pageDocker() {
   async function logs(c) {
     try { const r = await api(`/api/docker/logs?id=${encodeURIComponent(c.id)}&lines=500`); modal(`Logs — ${c.name}`, h('pre', { class: 'out' }, r.output || '(empty)'), { wide: true, actions: [{ label: 'Close', onclick: (x) => x() }] }); } catch (e) { fail(e); }
   }
+  const field = (label, control, hint) => h('div', { class: 'field' }, h('label', {}, label), control, hint ? h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '3px' } }, hint) : null);
+  function createContainer(image = '') {
+    const f = {
+      image: h('input', { value: image, placeholder: 'nginx:alpine', style: { width: '100%' } }),
+      name: h('input', { placeholder: 'optional, e.g. web', style: { width: '100%' } }),
+      ports: h('textarea', { rows: 2, placeholder: '8080:80\n127.0.0.1:5432:5432', style: { width: '100%' } }),
+      env: h('textarea', { rows: 2, placeholder: 'NAME=value', style: { width: '100%' } }),
+      volumes: h('textarea', { rows: 2, placeholder: '/srv/data:/data\nmyvolume:/var/lib/app:ro', style: { width: '100%' } }),
+      command: h('input', { placeholder: 'optional, overrides the image command', style: { width: '100%' } }),
+      restart: h('select', {}, ['unless-stopped', 'always', 'on-failure', 'no'].map((v) => h('option', { value: v }, v))),
+      start: h('input', { type: 'checkbox', checked: true }),
+    };
+    const body = h('div', {}, field('Image', f.image, 'Pulled automatically if it is not on the server yet.'), field('Container name', f.name),
+      field('Published ports (one per line)', f.ports, 'hostPort:containerPort. Use 127.0.0.1:host:container to keep it off the internet.'),
+      field('Environment variables (one per line)', f.env), field('Volumes (one per line)', f.volumes, '/host/path:/container/path[:ro] or volume-name:/container/path'),
+      field('Command', f.command, 'Split on spaces; quotes are not interpreted.'), field('Restart policy', f.restart),
+      h('label', { class: 'row', style: { gap: '6px', alignItems: 'center' } }, f.start, 'Start it now'));
+    modal('Create container', body, { wide: true, actions: [
+      { label: 'Cancel', onclick: (c) => c() },
+      { label: 'Create', cls: 'primary', cmd: 'docker run -d --name <name> --restart <policy> -p … -e … -v … <image>', onclick: async (close) => {
+        try {
+          const r = await api('/api/docker/run', { method: 'POST', body: { image: f.image.value, name: f.name.value, ports: f.ports.value, env: f.env.value, volumes: f.volumes.value, command: f.command.value, restart: f.restart.value, start: f.start.checked } });
+          close(); toast(`Container ${r.id} ${f.start.checked ? 'started' : 'created'}`); load();
+        } catch (e) { fail(e); }
+      } },
+    ] });
+  }
+  function createImage() {
+    const mode = h('select', {}, h('option', { value: 'pull' }, 'Pull from a registry'), h('option', { value: 'dockerfile' }, 'Build from a Dockerfile'), h('option', { value: 'git' }, 'Build from a Git repository'));
+    const image = h('input', { placeholder: 'nginx:alpine', style: { width: '100%' } });
+    const tag = h('input', { placeholder: 'myapp:latest', style: { width: '100%' } });
+    const dockerfile = h('textarea', { rows: 10, placeholder: 'FROM alpine:3.20\nRUN apk add --no-cache curl\nCMD ["sleep", "infinity"]', style: { width: '100%', fontFamily: 'monospace' } });
+    const git = h('input', { placeholder: 'https://github.com/owner/repo.git#main', style: { width: '100%' } });
+    const boxes = { pull: field('Image', image), dockerfile: h('div', {}, field('Tag for the new image', tag), field('Dockerfile', dockerfile, 'Built without a build context, so COPY/ADD of local files is not available; use RUN, FROM and friends, or build from a Git repository.')), git: h('div', {}, field('Tag for the new image', tag.cloneNode()), field('Repository (https)', git, 'Needs git on the server. The repository must contain a Dockerfile; #branch selects a branch.')) };
+    const gitTag = boxes.git.querySelector('input');
+    const sync = () => { for (const k of Object.keys(boxes)) boxes[k].style.display = k === mode.value ? '' : 'none'; };
+    mode.onchange = sync; sync();
+    modal('Create image', h('div', {}, field('Source', mode), boxes.pull, boxes.dockerfile, boxes.git), { wide: true, actions: [
+      { label: 'Cancel', onclick: (c) => c() },
+      { label: 'Start', cls: 'primary', cmd: 'docker pull <image>   # or: docker build -t <tag> -   (Dockerfile on stdin) / docker build -t <tag> <git-url>', onclick: async (close) => {
+        const body = mode.value === 'pull' ? { action: 'pull', image: image.value } : mode.value === 'dockerfile' ? { action: 'build', source: 'dockerfile', tag: tag.value, dockerfile: dockerfile.value } : { action: 'build', source: 'git', tag: gitTag.value, gitUrl: git.value };
+        try { const j = await api('/api/docker/image', { method: 'POST', body }); close(); logModal(mode.value === 'pull' ? `Pulling ${image.value}` : 'Building image', { url: `/api/jobs/log?id=${j.id}`, onDone: () => load() }); } catch (e) { fail(e); }
+      } },
+    ] });
+  }
+  async function removeImage(i) {
+    const ref = i.repo && i.repo !== '<none>' ? `${i.repo}:${i.tag}` : i.id;
+    if (!(await confirmDialog('Remove image?', ref, 'Remove'))) return;
+    try { await api('/api/docker/image/remove', { method: 'POST', body: { image: ref } }); toast('Image removed'); load(); } catch (e) { fail(e); }
+  }
   async function load() {
     const r = await api('/api/docker');
     if (!r.available) {
@@ -690,10 +740,15 @@ function pageDocker() {
     iBox.replaceChildren(h('h2', {}, `Images (${r.images.length})`), dataTable({
       columns: [{ key: 'repo', label: 'Repository' }, { key: 'tag', label: 'Tag' }, { key: 'id', label: 'ID' }, { key: 'size', label: 'Size', num: true }, { key: 'created', label: 'Created' }],
       rows: r.images, empty: 'No images',
+      rowActions: isAdmin ? (i) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+        h('button', { class: 'sm', cmd: `docker run -d ${i.repo}:${i.tag}   # opens the Create container form`, onclick: () => createContainer(i.repo && i.repo !== '<none>' ? `${i.repo}:${i.tag}` : i.id) }, 'Run'),
+        h('button', { class: 'sm danger', cmd: `docker rmi ${i.repo}:${i.tag}`, onclick: () => removeImage(i) }, 'Remove')) : undefined,
     }));
   }
   poll(load, 8000);
-  return h('div', {}, pageHeader('Docker', 'Containers and images'), cBox, iBox);
+  return h('div', {}, pageHeader('Docker', 'Containers and images', isAdmin ? h('span', { class: 'row' },
+    h('button', { class: 'primary', cmd: 'docker run -d …   # opens the form', onclick: () => createContainer() }, 'Create container'),
+    h('button', { cmd: 'docker pull <image>  /  docker build -t <tag> …', onclick: createImage }, 'Create image')) : null), cBox, iBox);
 }
 
 // ---------------------------------------------------------------- network

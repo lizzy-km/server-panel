@@ -281,6 +281,30 @@ function createApp(overrides = {}) {
     return r;
   });
 
+  scoped('POST', '/api/docker/run', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const r = await ops.dockerRun(ctx.srv.host, b);
+    note(ctx, b.start === false ? 'docker_create' : 'docker_run', `${b.name || ''} ${b.image}`.trim());
+    return r;
+  });
+  scoped('POST', '/api/docker/image/remove', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const r = await ops.dockerRemoveImage(ctx.srv.host, b.image);
+    note(ctx, 'docker_rmi', b.image);
+    return r;
+  });
+  // pull / build run as live jobs (same log viewer as installs)
+  scoped('POST', '/api/docker/image', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req, 256 * 1024);
+    if (!['pull', 'build'].includes(b.action)) throw httpError(400, 'action must be pull or build');
+    const script = ops.dockerImageScript({ useSudo: ctx.srv.host.useSudo }, b);
+    await ctx.srv.host.connect();
+    const id = require('crypto').randomUUID();
+    deploy.runner.run({ id, host: ctx.srv.host, script, timeout: 30 * 60 * 1000 }).catch(() => {});
+    note(ctx, 'docker_image_' + b.action, b.action === 'pull' ? b.image : b.tag);
+    return { id };
+  });
+
   // --- files (admin only) ---
   scoped('GET', '/api/files/list', 'admin', async (ctx) => ctx.srv.files.list(q(ctx, 'path', '/')));
   scoped('GET', '/api/files/read', 'admin', async (ctx) => ctx.srv.files.read(q(ctx, 'path')));
