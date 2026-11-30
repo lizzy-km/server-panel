@@ -110,7 +110,7 @@ module.exports.canTarget = () => canSshd() && process.getuid && process.getuid()
 // A running panel + one managed (fake-systemd) server, driven through the real HTTP API.
 // ---------------------------------------------------------------------------------------------
 
-const GLOBAL = /^\/api\/(session|setup|login|logout|account|users|audit|servers|alerts\/thresholds|hooks|jobs)/;
+const GLOBAL = /^\/api\/(session|setup|login|logout|account|users|audit|servers|alerts\/thresholds|hooks|jobs|mysql)/;
 
 async function makeStack(opts = {}) {
   const { createApp } = require('../server/index');
@@ -149,14 +149,14 @@ async function makeStack(opts = {}) {
   });
   if (add.status !== 200) throw new Error('could not add stack server: ' + add.raw);
   stack.serverId = add.json.server.id;
-  } catch (e) { app.servers.closeAll(); app.server.close(); target.stop(); throw e; }
+  } catch (e) { app.mysql.closeAll(); app.servers.closeAll(); app.server.close(); target.stop(); throw e; }
 
   stack.loginViewer = async () => {
     await stack.call('POST', '/api/users', { username: 'viewer1', password: 'viewerpassword1', role: 'viewer' });
     const l = await stack.call('POST', '/api/login', { username: 'viewer1', password: 'viewerpassword1' }, { cookieOverride: '' });
     return l.setCookie.split(';')[0];
   };
-  stack.stop = () => { app.servers.closeAll(); app.server.close(); target.stop(); fs.rmSync(dataDir, { recursive: true, force: true }); };
+  stack.stop = () => { app.mysql.closeAll(); app.servers.closeAll(); app.server.close(); target.stop(); fs.rmSync(dataDir, { recursive: true, force: true }); };
   return stack;
 }
 

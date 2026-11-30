@@ -219,6 +219,12 @@ const CHEATS = [
     ['sudo mysqladmin processlist', 'What queries are running right now'],
     ['sudo -u postgres psql -c "SELECT pid, state, query FROM pg_stat_activity;"', 'PostgreSQL active queries'],
     ['redis-cli ping', 'Is Redis answering (if installed)'],
+    ['mysql -h 127.0.0.1 -P 3306 -u root -p', 'Connect to a local WAMP / XAMPP database from its command line (empty password by default)', 'p:mysql'],
+    ['C:\\wamp64\\bin\\mysql\\mysql8.0.31\\bin\\mysql.exe -u root', 'WAMP\'s own mysql.exe (the folder name shows your MySQL version)', 'p:mysql'],
+    ['C:\\xampp\\mysql\\bin\\mysql.exe -u root', 'XAMPP\'s mysql.exe', 'p:mysql'],
+    ['mysqldump -u root -p --single-transaction --routines <db> > <db>.sql', 'Back up a local database to a file (the MySQL page can export and import for you)', 'p:mysql'],
+    ['ALTER USER \'root\'@\'localhost\' IDENTIFIED BY \'<new password>\';', 'Give WAMP / XAMPP root a password (run it in the SQL tab of the MySQL page)', 'p:mysql,d'],
+    ['SHOW FULL PROCESSLIST; KILL <id>;', 'What is the database busy with, and stop a stuck query', 'p:mysql'],
   ] },
   { id: 'backup', title: 'Backups', icon: '⛁', items: [
     ['sudo /opt/panel-backups/<job-id>.sh', 'Run a panel backup job by hand (the same script the timer runs)', 'p:backups'],

@@ -147,6 +147,18 @@ The nginx configuration follows the app: its framework and the folder it lives i
 
 Hover (or keyboard-focus) any button that acts on the server and a tooltip shows the exact commands it runs, for example `systemctl restart nginx` or the whole deploy sequence for an app. Buttons that only change the panel say so. The **Cheat sheet** page lists 190+ commands for Amazon Linux 2023 in 20 sections (system, services, logs, files, permissions, network, firewall, SSH, dnf, nginx, HTTPS, PHP/Laravel, Node/Java/.NET/Go/Python, Docker, Git, databases, backups, cron, security, troubleshooting recipes and where the panel keeps its files). It is searchable, marks risky commands, links to the panel page that does the same with a button, and can copy a command or open it in the Terminal page.
 
+## MySQL panel (WAMP, XAMPP or any MySQL / MariaDB)
+
+The **MySQL** page connects directly to a database over TCP, with a built-in client (nothing to install). Use **Look for a local database** to find WAMP / XAMPP (127.0.0.1:3306–3309, user `root`, empty password by default), or add any connection by hand. To reach the database of a managed server **through SSH**, choose that server in the connection form: the database port never has to be open to the internet. Connection passwords are stored encrypted.
+
+Per connection: browse databases and tables, see structure, indexes and foreign keys; browse rows with paging, sorting and filters; insert, edit and delete rows (by primary key; views and tables without a key are read-only); run SQL (several statements, results as grids, a confirmation for destructive statements); export a whole database or chosen tables as `.sql` / `.sql.gz` (structure, data, views, triggers, routines) and import `.sql` / `.sql.gz` files (a safety export is saved first; the run stops at the first error and says which statement it was); manage users and privileges; see server status, variables and running queries, and end a stuck connection. The `root` and system accounts cannot be dropped from the panel.
+
+Login methods supported: `mysql_native_password` and `caching_sha2_password` (MySQL 8). MariaDB is covered by the automated tests; the MySQL 8 login path follows the protocol but has only been verified by unit tests.
+
+## Restart, SSH settings
+
+**Reboot server** (Dashboard, and on the Updates page when a reboot is advised) asks for the server name, starts `systemctl reboot` a few seconds later so the answer reaches you, then waits and reconnects. The **SSH** page edits the SSH server as a form (login rules, limits, idle timeouts, forwarding, logging), as raw config files, and the authorised keys: every change is validated by `sshd -t`, verified with `sshd -T`, tested with a brand-new connection and undone by the server itself if that test fails. The port can never be changed from the panel, and the key the panel uses cannot be removed.
+
 ## Install the panel on Amazon Linux 2023
 
 ```bash
