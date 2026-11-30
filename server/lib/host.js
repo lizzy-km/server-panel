@@ -217,6 +217,19 @@ class SshHost extends BaseHost {
     return this.connecting;
   }
 
+  /** A TCP stream to host:port as seen FROM the server (an SSH tunnel), e.g. its MySQL on 127.0.0.1:3306. */
+  async forward(dstHost, dstPort) {
+    const conn = await this.connect();
+    this.lastUsed = Date.now(); this.active += 1;
+    return new Promise((resolve, reject) => {
+      conn.forwardOut('127.0.0.1', 0, dstHost, dstPort, (err, stream) => {
+        if (err) { this.active -= 1; return reject(httpError(502, `The server refused the tunnel to ${dstHost}:${dstPort}: ${err.message}`)); }
+        stream.once('close', () => { this.active = Math.max(0, this.active - 1); });
+        resolve(stream);
+      });
+    });
+  }
+
   disconnect() {
     if (this.conn) { try { this.conn.end(); } catch { /* ignore */ } }
     this.conn = null; this.ready = false; this.sftpSession = null;

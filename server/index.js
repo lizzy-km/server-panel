@@ -17,6 +17,8 @@ const { DatabaseManager } = require('./lib/databases');
 const { BackupManager } = require('./lib/backups');
 const { SecurityManager } = require('./lib/security');
 const { SshConfigManager } = require('./lib/sshconfig');
+const { MysqlPanel } = require('./lib/mysqlpanel');
+const zlib = require('zlib');
 const power = require('./lib/power');
 const { summarizeFile } = require('./lib/nginxparse');
 const { readBody } = require('./lib/http');
@@ -49,6 +51,7 @@ function createApp(overrides = {}) {
   const laravel = new LaravelManager({ store, servers, config });
   const databases = new DatabaseManager({ servers, config });
   const sshconfig = new SshConfigManager({ servers, config });
+  const mysqlp = new MysqlPanel({ store, vault, servers, config });
   const security = new SecurityManager({ servers, config, ssh: sshconfig });
   const backups = new BackupManager({ store, vault, servers, config, databases, deploy });
   // an app's port changed and a deploy has made the new port live: repoint nginx sites that proxy to it
@@ -807,6 +810,91 @@ function createApp(overrides = {}) {
     return r;
   });
 
+  // --- MySQL / MariaDB over TCP (WAMP, XAMPP, or a server through an SSH tunnel), admin only ---
+  const my = (ctx) => { const id = q(ctx, 'id'); mysqlp.find(id); return id; };
+  const myNote = (ctx, action, detail) => note(ctx, action, `${(() => { try { return mysqlp.find(q(ctx, 'id')).name; } catch { return '?'; } })()}${detail ? `: ${detail}` : ''}`);
+  route('GET', '/api/mysql/connections', 'admin', async () => ({ connections: mysqlp.list() }));
+  route('POST', '/api/mysql/connections', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const c = mysqlp.create(b, ctx.user.username);
+    note(ctx, 'mysql_connection_add', `${c.name} (${c.user}@${c.host}:${c.port}${c.via ? ' via SSH' : ''})`);
+    return { connection: mysqlp.publicConn(c) };
+  });
+  route('PUT', '/api/mysql/connections', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    mysqlp.find(b.id);
+    const c = mysqlp.update(b.id, b);
+    note(ctx, 'mysql_connection_edit', c.name);
+    return { connection: mysqlp.publicConn(c) };
+  });
+  route('DELETE', '/api/mysql/connections', 'admin', async (ctx) => {
+    const c = mysqlp.find(q(ctx, 'id'));
+    mysqlp.remove(c.id);
+    note(ctx, 'mysql_connection_remove', c.name);
+    return { ok: true };
+  });
+  route('POST', '/api/mysql/test', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const r = await mysqlp.test(b);
+    note(ctx, 'mysql_test', `${b.host || '127.0.0.1'}:${b.port || 3306} as ${b.user || 'root'}`);
+    return r;
+  });
+  route('GET', '/api/mysql/detect-local', 'admin', async () => ({ found: await mysqlp.detectLocal() }));
+  route('GET', '/api/mysql/info', 'admin', async (ctx) => mysqlp.info(my(ctx)));
+  route('GET', '/api/mysql/variables', 'admin', async (ctx) => ({ variables: await mysqlp.variables(my(ctx), q(ctx, 'like', '%')) }));
+  route('GET', '/api/mysql/processes', 'admin', async (ctx) => ({ processes: await mysqlp.processes(my(ctx)) }));
+  route('POST', '/api/mysql/kill', 'admin', async (ctx) => { const b = await readJson(ctx.req); mysqlp.find(b.id); await mysqlp.kill(b.id, b.pid); note(ctx, 'mysql_kill', `${mysqlp.find(b.id).name}: process ${b.pid}`); return { ok: true }; });
+  route('GET', '/api/mysql/databases', 'admin', async (ctx) => ({ databases: await mysqlp.databases(my(ctx)) }));
+  route('GET', '/api/mysql/charsets', 'admin', async (ctx) => ({ collations: await mysqlp.charsets(my(ctx)) }));
+  route('POST', '/api/mysql/databases', 'admin', async (ctx) => { const b = await readJson(ctx.req); mysqlp.find(b.id); await mysqlp.createDatabase(b.id, b); note(ctx, 'mysql_db_create', `${mysqlp.find(b.id).name}: ${b.name}`); return { ok: true }; });
+  route('DELETE', '/api/mysql/databases', 'admin', async (ctx) => { await mysqlp.dropDatabase(my(ctx), { name: q(ctx, 'name'), confirm: q(ctx, 'confirm') }); myNote(ctx, 'mysql_db_drop', q(ctx, 'name')); return { ok: true }; });
+  route('GET', '/api/mysql/tables', 'admin', async (ctx) => ({ tables: await mysqlp.tables(my(ctx), q(ctx, 'db')) }));
+  route('GET', '/api/mysql/structure', 'admin', async (ctx) => mysqlp.structure(my(ctx), q(ctx, 'db'), q(ctx, 'table')));
+  route('POST', '/api/mysql/table-action', 'admin', async (ctx) => { const b = await readJson(ctx.req); mysqlp.find(b.id); const r = await mysqlp.tableAction(b.id, b.db, b.table, b); note(ctx, 'mysql_table_action', `${mysqlp.find(b.id).name}: ${b.action} ${b.db}.${b.table}`); return r; });
+  route('POST', '/api/mysql/browse', 'admin', async (ctx) => { const b = await readJson(ctx.req); mysqlp.find(b.id); return mysqlp.browse(b.id, b.db, b.table, b); });
+  route('POST', '/api/mysql/row', 'admin', async (ctx) => { const b = await readJson(ctx.req); mysqlp.find(b.id); const r = await mysqlp.insertRow(b.id, b.db, b.table, b.values); note(ctx, 'mysql_row_insert', `${mysqlp.find(b.id).name}: ${b.db}.${b.table}`); return r; });
+  route('PUT', '/api/mysql/row', 'admin', async (ctx) => { const b = await readJson(ctx.req); mysqlp.find(b.id); const r = await mysqlp.updateRow(b.id, b.db, b.table, b.key, b.values); note(ctx, 'mysql_row_update', `${mysqlp.find(b.id).name}: ${b.db}.${b.table}`); return r; });
+  route('POST', '/api/mysql/row/delete', 'admin', async (ctx) => { const b = await readJson(ctx.req); mysqlp.find(b.id); const r = await mysqlp.deleteRow(b.id, b.db, b.table, b.key); note(ctx, 'mysql_row_delete', `${mysqlp.find(b.id).name}: ${b.db}.${b.table}`); return r; });
+  route('POST', '/api/mysql/console', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req, 4 * 1024 * 1024);
+    mysqlp.find(b.id);
+    const r = await mysqlp.console(b.id, b);
+    note(ctx, 'mysql_sql', `${mysqlp.find(b.id).name}${b.db ? `/${b.db}` : ''}: ${r.results.length} statement(s) [${[...new Set(r.results.map((x) => (x.sql.match(/^\s*(\w+)/) || [])[1]?.toUpperCase()))].join(',')}]${r.stoppedAt ? ' stopped on error' : ''}`);
+    return r;
+  });
+  route('GET', '/api/mysql/export', 'admin', async (ctx) => {
+    const id = my(ctx); const db = q(ctx, 'db');
+    const gz = q(ctx, 'gzip') !== '0';
+    const tables = q(ctx, 'tables') ? q(ctx, 'tables').split(',') : undefined;
+    mysqlp.dbName(db);
+    const name = `${db}-${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}.sql${gz ? '.gz' : ''}`;
+    // build the first chunk before sending headers, so a connection error is a normal error response
+    ctx.res.writeHead(200, { 'Content-Type': gz ? 'application/gzip' : 'application/sql; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` });
+    const out = gz ? zlib.createGzip() : null; if (out) out.pipe(ctx.res);
+    const write = (str) => new Promise((resolve) => { const t = out || ctx.res; if (t.write(str)) resolve(); else t.once('drain', resolve); });
+    try { await mysqlp.exportSql(id, db, { tables, structure: q(ctx, 'structure') !== '0', data: q(ctx, 'data') !== '0' }, write); }
+    catch (e) { await write(`\n-- EXPORT FAILED: ${String(e.message).replace(/\n/g, ' ')}\n`); }
+    if (out) out.end(); else ctx.res.end();
+    myNote(ctx, 'mysql_export', db);
+    return undefined;
+  });
+  route('POST', '/api/mysql/import', 'admin', async (ctx) => {
+    const id = my(ctx); const db = q(ctx, 'db');
+    const fname = q(ctx, 'filename');
+    if (!/\.sql(\.gz)?$/i.test(fname)) throw httpError(400, 'Upload a .sql or .sql.gz file');
+    let body = await readBody(ctx.req, config.maxUploadBytes);
+    if (/\.gz$/i.test(fname)) { try { body = zlib.gunzipSync(body, { maxOutputLength: 1024 * 1024 * 1024 }); } catch { throw httpError(400, 'That file is not valid gzip'); } }
+    const r = await mysqlp.importSql(id, db, body.toString('utf8'), { confirm: q(ctx, 'confirm'), safety: q(ctx, 'safety') !== '0' });
+    myNote(ctx, 'mysql_import', `${db} <- ${fname} (${r.statements} statements)`);
+    return r;
+  });
+  route('GET', '/api/mysql/users', 'admin', async (ctx) => ({ users: await mysqlp.users(my(ctx)) }));
+  route('GET', '/api/mysql/grants', 'admin', async (ctx) => ({ grants: await mysqlp.grants(my(ctx), q(ctx, 'user'), q(ctx, 'host')) }));
+  route('POST', '/api/mysql/users', 'admin', async (ctx) => { const b = await readJson(ctx.req); mysqlp.find(b.id); await mysqlp.createUser(b.id, b); note(ctx, 'mysql_user_create', `${mysqlp.find(b.id).name}: ${b.user}@${b.host || '%'}`); return { ok: true }; });
+  route('POST', '/api/mysql/users/password', 'admin', async (ctx) => { const b = await readJson(ctx.req); mysqlp.find(b.id); await mysqlp.setPassword(b.id, b); note(ctx, 'mysql_user_password', `${mysqlp.find(b.id).name}: ${b.user}@${b.host || '%'}`); return { ok: true }; });
+  route('POST', '/api/mysql/users/delete', 'admin', async (ctx) => { const b = await readJson(ctx.req); mysqlp.find(b.id); await mysqlp.dropUser(b.id, b); note(ctx, 'mysql_user_drop', `${mysqlp.find(b.id).name}: ${b.user}@${b.host}`); return { ok: true }; });
+  route('POST', '/api/mysql/grant', 'admin', async (ctx) => { const b = await readJson(ctx.req); mysqlp.find(b.id); await mysqlp.grant(b.id, b); note(ctx, b.revoke ? 'mysql_revoke' : 'mysql_grant', `${mysqlp.find(b.id).name}: ${b.user}@${b.host || '%'} on ${b.database || '*'}`); return { ok: true }; });
+
   // --- users & audit ---
   route('GET', '/api/users', 'admin', async () => ({ users: auth.users.map((u) => auth.publicUser(u)) }));
   route('POST', '/api/users', 'admin', async (ctx) => {
@@ -884,7 +972,7 @@ function createApp(overrides = {}) {
 
   const server = http.createServer((req, res) => { handle(req, res); });
   server.requestTimeout = 0; // allow long uploads; body size is limited separately
-  return { server, config, auth, store, audit, servers, vault, deploy, domains, laravel, databases };
+  return { server, config, auth, store, audit, servers, vault, deploy, domains, laravel, databases, mysql: mysqlp, security, backups };
 }
 
 function main() {
@@ -902,7 +990,7 @@ function main() {
       console.warn('WARNING: panel is network-exposed without HTTPS cookies. Put it behind a TLS reverse proxy and set PANEL_SECURE_COOKIES=true.');
     }
   });
-  const shutdown = () => { app.servers.closeAll(); app.server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 2000).unref(); };
+  const shutdown = () => { app.mysql.closeAll(); app.servers.closeAll(); app.server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 2000).unref(); };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   return app;

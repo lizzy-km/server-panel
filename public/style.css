@@ -191,3 +191,18 @@ details.adv { margin: 4px 0 12px; } details.adv summary { cursor: pointer; color
 .cs-desc { font-size: 13.5px; padding-top: 4px; }
 .cs-actions { display: flex; gap: 6px; padding-top: 2px; }
 @media (max-width: 800px) { .cs-row { grid-template-columns: 1fr; } }
+
+/* mysql panel */
+.sqlgrid-wrap { overflow: auto; max-height: 62vh; border: 1px solid var(--border, #e5e7eb); border-radius: 8px; }
+.sqlgrid { border-collapse: collapse; font-size: 12.5px; min-width: 100%; }
+.sqlgrid th { position: sticky; top: 0; background: var(--panel2); text-align: left; padding: 6px 10px; white-space: nowrap; cursor: default; border-bottom: 1px solid var(--border, #e5e7eb); }
+.sqlgrid th.sortable { cursor: pointer; }
+.sqlgrid td { padding: 5px 10px; border-bottom: 1px solid var(--border, #eef0f3); max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.sqlgrid td.num { text-align: right; }
+.sqlgrid td.null { color: var(--muted, #94a3b8); font-style: italic; }
+.sqlgrid tr:hover td { background: var(--panel2); }
+.dbsplit { display: grid; grid-template-columns: 240px 1fr; gap: 14px; align-items: start; }
+.dbtree { max-height: 70vh; overflow: auto; }
+.dbtree button { display: block; width: 100%; text-align: left; margin: 2px 0; }
+@media (max-width: 800px) { .dbsplit { grid-template-columns: 1fr; } }
+.sqlarea { width: 100%; min-height: 150px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }

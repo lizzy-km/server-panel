@@ -32,12 +32,12 @@ const $ = (sel, root = document) => root.querySelector(sel);
     if (el === current) return;
     hide(); current = el;
     const text = el.getAttribute('data-cmd'); if (!text) return;
-    const panelOnly = /^panel:/.test(text);
+    const panelOnly = /^panel:/.test(text); const isSql = /^sql:/.test(text);
     tip = document.createElement('div'); tip.className = 'cmdtip'; tip.setAttribute('role', 'tooltip');
     const head = document.createElement('div'); head.className = 'cmdtip-head';
-    head.textContent = panelOnly ? 'Panel action (no command runs on the server)' : 'Runs on the server';
+    head.textContent = panelOnly ? 'Panel action (no command runs on the server)' : isSql ? 'SQL sent to the database' : 'Runs on the server';
     const body = document.createElement('div'); body.className = 'cmdtip-body';
-    body.textContent = panelOnly ? text.replace(/^panel:\s*/, '') : text.split('\n').map((l) => (/^(#|SFTP)/.test(l) ? l : `$ ${l}`)).join('\n');
+    body.textContent = panelOnly ? text.replace(/^panel:\s*/, '') : isSql ? text.replace(/^sql:\s*/, '') : text.split('\n').map((l) => (/^(#|SFTP)/.test(l) ? l : `$ ${l}`)).join('\n');
     tip.append(head, body); document.body.append(tip);
     const r = el.getBoundingClientRect(); const t = tip.getBoundingClientRect();
     let left = Math.min(Math.max(8, r.left), window.innerWidth - t.width - 8);
@@ -69,7 +69,7 @@ const fmt = {
 
 const level = (p, warn = 75, bad = 90) => (p >= bad ? 'bad' : p >= warn ? 'warn' : '');
 
-const GLOBAL_API = /^\/api\/(session|setup|login|logout|account|users|audit|servers|alerts\/thresholds)/;
+const GLOBAL_API = /^\/api\/(session|setup|login|logout|account|users|audit|servers|alerts\/thresholds|mysql)/;
 function withServer(path) {
   if (!state.server || GLOBAL_API.test(path)) return path;
   return path + (path.includes('?') ? '&' : '?') + 'server=' + encodeURIComponent(state.server);
@@ -250,6 +250,7 @@ const NAV = [
   { id: 'deploy', label: 'Deploy', icon: '⇪', page: () => pageDeploy() },
   { id: 'domains', label: 'Domains', icon: '⌂', page: () => pageDomains() },
   { id: 'databases', label: 'Databases', icon: '▥', admin: true, page: () => pageDatabases() },
+  { id: 'mysql', label: 'MySQL (WAMP…)', icon: '🛢', admin: true, page: () => pageMysql() },
   { id: 'backups', label: 'Backups', icon: '⛁', admin: true, page: () => pageBackups() },
   { id: 'security', label: 'Security', icon: '🛡', admin: true, page: () => pageSecurity() },
   { id: 'ssh', label: 'SSH', icon: '⌨', admin: true, page: () => pageSshConfig() },
