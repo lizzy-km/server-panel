@@ -5,7 +5,7 @@
 const SVGNS = 'http://www.w3.org/2000/svg';
 
 function h(tag, props, ...children) {
-  const svg = ['svg', 'path', 'line', 'text', 'polyline', 'polygon', 'g', 'rect'].includes(tag);
+  const svg = ['svg', 'path', 'line', 'text', 'polyline', 'polygon', 'g', 'rect', 'circle', 'ellipse'].includes(tag);
   const el = svg ? document.createElementNS(SVGNS, tag) : document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
     if (v === undefined || v === null || v === false) continue;
@@ -242,35 +242,105 @@ function poll(fn, ms) {
   return tick();
 }
 
-const NAV = [
-  { id: 'dashboard', label: 'Dashboard', icon: '▦', page: () => pageDashboard() },
-  { id: 'processes', label: 'Processes', icon: '⚙', page: () => pageProcesses() },
-  { id: 'services', label: 'Services', icon: '⏻', page: () => pageServices() },
-  { id: 'packages', label: 'Updates', icon: '⬆', page: () => pagePackages() },
-  { id: 'deploy', label: 'Deploy', icon: '⇪', page: () => pageDeploy() },
-  { id: 'domains', label: 'Domains', icon: '⌂', page: () => pageDomains() },
-  { id: 'databases', label: 'Databases', icon: '▥', admin: true, page: () => pageDatabases() },
-  { id: 'mysql', label: 'MySQL (WAMP…)', icon: '🛢', admin: true, page: () => pageMysql() },
-  { id: 'backups', label: 'Backups', icon: '⛁', admin: true, page: () => pageBackups() },
-  { id: 'security', label: 'Security', icon: '🛡', admin: true, page: () => pageSecurity() },
-  { id: 'ssh', label: 'SSH', icon: '⌨', admin: true, page: () => pageSshConfig() },
-  { id: 'docker', label: 'Docker', icon: '▣', page: () => pageDocker() },
-  { id: 'compose', label: 'Compose', icon: '▤', page: () => pageCompose() },
-  { id: 'network', label: 'Network', icon: '⇄', page: () => pageNetwork() },
-  { sep: true, admin: true },
-  { id: 'servers', label: 'Servers', icon: '☁', admin: true, page: () => pageServers() },
-  { id: 'files', label: 'Files', icon: '▤', admin: true, page: () => pageFiles() },
-  { id: 'logs', label: 'Logs', icon: '≣', admin: true, page: () => pageLogs() },
-  { id: 'cron', label: 'Cron jobs', icon: '◷', admin: true, page: () => pageCron() },
-  { id: 'cheatsheet', label: 'Cheat sheet', icon: '☰', page: () => pageCheatSheet() },
-  { id: 'terminal', label: 'Terminal', icon: '>_', admin: true, page: () => pageTerminal() },
-  { sep: true, admin: true },
-  { id: 'users', label: 'Users', icon: '☺', admin: true, page: () => pageUsers() },
-  { id: 'audit', label: 'Audit log', icon: '✎', admin: true, page: () => pageAudit() },
+/* One consistent set of line icons (24x24, stroke = currentColor). */
+const ICONS = {
+  dashboard: [['rect', { x: 3, y: 3, width: 7, height: 7, rx: 1 }], ['rect', { x: 14, y: 3, width: 7, height: 7, rx: 1 }], ['rect', { x: 14, y: 14, width: 7, height: 7, rx: 1 }], ['rect', { x: 3, y: 14, width: 7, height: 7, rx: 1 }]],
+  processes: [['rect', { x: 4, y: 4, width: 16, height: 16, rx: 2 }], ['rect', { x: 9, y: 9, width: 6, height: 6 }], ['path', { d: 'M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3' }]],
+  services: [['path', { d: 'M18.36 6.64a9 9 0 1 1-12.73 0' }], ['line', { x1: 12, y1: 2, x2: 12, y2: 12 }]],
+  packages: [['polyline', { points: '23 4 23 10 17 10' }], ['polyline', { points: '1 20 1 14 7 14' }], ['path', { d: 'M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15' }]],
+  network: [['circle', { cx: 12, cy: 12, r: 10 }], ['line', { x1: 2, y1: 12, x2: 22, y2: 12 }], ['path', { d: 'M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z' }]],
+  logs: [['path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }], ['polyline', { points: '14 2 14 8 20 8' }], ['line', { x1: 16, y1: 13, x2: 8, y2: 13 }], ['line', { x1: 16, y1: 17, x2: 8, y2: 17 }]],
+  cron: [['circle', { cx: 12, cy: 12, r: 10 }], ['polyline', { points: '12 6 12 12 16 14' }]],
+  files: [['path', { d: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z' }]],
+  terminal: [['polyline', { points: '4 17 10 11 4 5' }], ['line', { x1: 12, y1: 19, x2: 20, y2: 19 }]],
+  deploy: [['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }], ['polyline', { points: '17 8 12 3 7 8' }], ['line', { x1: 12, y1: 3, x2: 12, y2: 15 }]],
+  domains: [['path', { d: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71' }], ['path', { d: 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71' }]],
+  docker: [['path', { d: 'M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z' }], ['polyline', { points: '3.27 6.96 12 12.01 20.73 6.96' }], ['line', { x1: 12, y1: 22.08, x2: 12, y2: 12 }]],
+  compose: [['polygon', { points: '12 2 2 7 12 12 22 7 12 2' }], ['polyline', { points: '2 17 12 22 22 17' }], ['polyline', { points: '2 12 12 17 22 12' }]],
+  databases: [['ellipse', { cx: 12, cy: 5, rx: 9, ry: 3 }], ['path', { d: 'M21 12c0 1.66-4 3-9 3s-9-1.34-9-3' }], ['path', { d: 'M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5' }]],
+  mysql: [['line', { x1: 22, y1: 12, x2: 2, y2: 12 }], ['path', { d: 'M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z' }], ['line', { x1: 6, y1: 16, x2: 6.01, y2: 16 }], ['line', { x1: 10, y1: 16, x2: 10.01, y2: 16 }]],
+  backups: [['polyline', { points: '21 8 21 21 3 21 3 8' }], ['rect', { x: 1, y: 3, width: 22, height: 5 }], ['line', { x1: 10, y1: 12, x2: 14, y2: 12 }]],
+  security: [['path', { d: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z' }]],
+  ssh: [['path', { d: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4' }]],
+  servers: [['rect', { x: 2, y: 2, width: 20, height: 8, rx: 2 }], ['rect', { x: 2, y: 14, width: 20, height: 8, rx: 2 }], ['line', { x1: 6, y1: 6, x2: 6.01, y2: 6 }], ['line', { x1: 6, y1: 18, x2: 6.01, y2: 18 }]],
+  users: [['path', { d: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2' }], ['circle', { cx: 9, cy: 7, r: 4 }], ['path', { d: 'M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75' }]],
+  audit: [['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }], ['rect', { x: 8, y: 2, width: 8, height: 4, rx: 1 }], ['line', { x1: 9, y1: 12, x2: 15, y2: 12 }], ['line', { x1: 9, y1: 16, x2: 15, y2: 16 }]],
+  cheatsheet: [['path', { d: 'M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z' }], ['path', { d: 'M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z' }]],
+  user: [['path', { d: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2' }], ['circle', { cx: 12, cy: 7, r: 4 }]],
+  theme: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M12 3v18a9 9 0 0 0 0-18z', fill: 'currentColor' }]],
+  signout: [['path', { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4' }], ['polyline', { points: '16 17 21 12 16 7' }], ['line', { x1: 21, y1: 12, x2: 9, y2: 12 }]],
+  chevron: [['polyline', { points: '6 9 12 15 18 9' }]],
+};
+function icon(name, size = 18) {
+  return h('svg', { class: 'ico', viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false' },
+    (ICONS[name] || ICONS.dashboard).map(([tag, attrs]) => h(tag, attrs)));
+}
+
+/* The side menu, in categories. `group: null` = shown on its own at the top. */
+const NAV_GROUPS = [
+  { id: 'system', label: 'System' },
+  { id: 'apps', label: 'Apps & web' },
+  { id: 'containers', label: 'Containers' },
+  { id: 'data', label: 'Data' },
+  { id: 'protect', label: 'Security' },
+  { id: 'panel', label: 'Panel & help' },
 ];
+const NAV = [
+  { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', group: null, page: () => pageDashboard() },
+  { id: 'processes', label: 'Processes', icon: 'processes', group: 'system', page: () => pageProcesses() },
+  { id: 'services', label: 'Services', icon: 'services', group: 'system', page: () => pageServices() },
+  { id: 'packages', label: 'Updates', icon: 'packages', group: 'system', page: () => pagePackages() },
+  { id: 'network', label: 'Network', icon: 'network', group: 'system', page: () => pageNetwork() },
+  { id: 'logs', label: 'Logs', icon: 'logs', group: 'system', admin: true, page: () => pageLogs() },
+  { id: 'cron', label: 'Cron jobs', icon: 'cron', group: 'system', admin: true, page: () => pageCron() },
+  { id: 'files', label: 'Files', icon: 'files', group: 'system', admin: true, page: () => pageFiles() },
+  { id: 'terminal', label: 'Terminal', icon: 'terminal', group: 'system', admin: true, page: () => pageTerminal() },
+  { id: 'deploy', label: 'Deploy', icon: 'deploy', group: 'apps', page: () => pageDeploy() },
+  { id: 'domains', label: 'Domains', icon: 'domains', group: 'apps', page: () => pageDomains() },
+  { id: 'docker', label: 'Docker', icon: 'docker', group: 'containers', page: () => pageDocker() },
+  { id: 'compose', label: 'Compose', icon: 'compose', group: 'containers', page: () => pageCompose() },
+  { id: 'databases', label: 'Databases', icon: 'databases', group: 'data', admin: true, page: () => pageDatabases() },
+  { id: 'mysql', label: 'MySQL (WAMP…)', icon: 'mysql', group: 'data', admin: true, page: () => pageMysql() },
+  { id: 'backups', label: 'Backups', icon: 'backups', group: 'data', admin: true, page: () => pageBackups() },
+  { id: 'security', label: 'Security', icon: 'security', group: 'protect', admin: true, page: () => pageSecurity() },
+  { id: 'ssh', label: 'SSH', icon: 'ssh', group: 'protect', admin: true, page: () => pageSshConfig() },
+  { id: 'servers', label: 'Servers', icon: 'servers', group: 'panel', admin: true, page: () => pageServers() },
+  { id: 'users', label: 'Users', icon: 'users', group: 'panel', admin: true, page: () => pageUsers() },
+  { id: 'audit', label: 'Audit log', icon: 'audit', group: 'panel', admin: true, page: () => pageAudit() },
+  { id: 'cheatsheet', label: 'Cheat sheet', icon: 'cheatsheet', group: 'panel', page: () => pageCheatSheet() },
+];
+
+/** Which menu categories the user has folded away (remembered in this browser). */
+function navCollapsed() { try { return new Set(JSON.parse(localStorage.getItem('panel-nav-collapsed') || '[]')); } catch { return new Set(); } }
+function saveNavCollapsed(set) { try { localStorage.setItem('panel-nav-collapsed', JSON.stringify([...set])); } catch { /* ignore */ } }
+
 
 function currentRoute() { return (location.hash.replace(/^#\/?/, '') || 'dashboard'); }
 const routeArgs = () => currentRoute().split('/').slice(1);
+
+/** The categorised menu: the Dashboard on its own, then collapsible categories. The category of the open page is always shown. */
+function sideNav(items, active, onPick) {
+  const collapsed = navCollapsed();
+  const link = (n) => h('a', { href: `#/${n.id}`, class: n.id === active.id ? 'active' : '', 'aria-current': n.id === active.id ? 'page' : null, onclick: onPick }, icon(n.icon), h('span', { class: 'lbl' }, n.label));
+  const nav = h('nav', { class: 'nav', 'aria-label': 'Main' }, items.filter((n) => !n.group).map(link));
+  for (const g of NAV_GROUPS) {
+    const list = items.filter((n) => n.group === g.id);
+    if (!list.length) continue;
+    const hasActive = list.some((n) => n.id === active.id);
+    const open = hasActive || !collapsed.has(g.id);
+    const body = h('div', { class: 'nav-items', id: `nav-${g.id}` }, list.map(link));
+    const wrap = h('div', { class: 'nav-group' + (open ? '' : ' collapsed') });
+    const head = h('button', { class: 'nav-title', 'aria-expanded': String(open), 'aria-controls': `nav-${g.id}`, onclick: () => {
+      const nowOpen = wrap.classList.contains('collapsed');
+      wrap.classList.toggle('collapsed', !nowOpen);
+      head.setAttribute('aria-expanded', String(nowOpen));
+      const set = navCollapsed(); if (nowOpen) set.delete(g.id); else set.add(g.id); saveNavCollapsed(set);
+    } }, h('span', {}, g.label), icon('chevron', 14));
+    wrap.append(head, body);
+    nav.append(wrap);
+  }
+  return nav;
+}
 
 function render() {
   cleanups.forEach((f) => f()); cleanups = [];
@@ -290,13 +360,12 @@ function render() {
     h('div', { class: 'brand' }, h('span', { class: 'logo' }, h('i')), 'Server Panel'),
     state.version ? h('div', { class: 'muted', style: { fontSize: '11px', margin: '-6px 0 8px 2px' }, title: 'The version of the panel that is running. After updating the files, restart the panel to run the new version.' }, `version ${state.version}`) : null,
     h('div', { class: 'server-pick' }, h('label', {}, 'Server'), picker),
-    h('nav', { class: 'nav' }, items.map((n) => n.sep ? h('div', { class: 'sep' }) :
-      h('a', { href: `#/${n.id}`, class: n.id === item.id ? 'active' : '', onclick: () => side.classList.remove('open') }, h('span', { class: 'ico' }, n.icon), n.label))),
+    sideNav(items, item, () => side.classList.remove('open')),
     h('div', { class: 'spacer' }),
     h('div', { class: 'nav' },
-      h('a', { href: '#', onclick: (e) => { e.preventDefault(); accountDialog(); } }, h('span', { class: 'ico' }, '⚿'), `${state.user.username} (${state.user.role})`),
-      h('a', { href: '#', onclick: (e) => { e.preventDefault(); toggleTheme(); } }, h('span', { class: 'ico' }, '◐'), 'Toggle theme'),
-      h('a', { href: '#', onclick: async (e) => { e.preventDefault(); try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ } state.user = null; render(); } }, h('span', { class: 'ico' }, '⏏'), 'Sign out')));
+      h('a', { href: '#', onclick: (e) => { e.preventDefault(); accountDialog(); } }, icon('user'), `${state.user.username} (${state.user.role})`),
+      h('a', { href: '#', onclick: (e) => { e.preventDefault(); toggleTheme(); } }, icon('theme'), 'Toggle theme'),
+      h('a', { href: '#', onclick: async (e) => { e.preventDefault(); try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ } state.user = null; render(); } }, icon('signout'), 'Sign out')));
   app.append(h('div', { class: 'shell' }, side, h('main', { class: 'main' },
     h('button', { class: 'menu-btn', 'aria-label': 'Menu', onclick: () => side.classList.toggle('open'), style: { marginBottom: '12px' } }, '☰ Menu'), content)));
   content.append(h('div', { id: 'conn-banner', class: 'alert crit hidden', role: 'alert' }));
