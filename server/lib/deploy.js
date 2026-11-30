@@ -499,7 +499,7 @@ echo "indexOk=$([ -f ${shq(dir + '/live/index.html')} ] || [ -f ${shq(dir + '/li
     const r = await host.run('sh', ['-c', S.TOOLS_CHECK], { timeout: 25000 });
     const o = {};
     for (const line of r.stdout.split('\n')) { const i = line.indexOf('='); if (i > 0) o[line.slice(0, i)] = line.slice(i + 1).trim(); }
-    const tool = (n) => ({ installed: !!o[n] && o[n] !== 'missing', version: o[n] && o[n] !== 'missing' ? o[n] : '' });
+    const tool = (n) => ({ installed: !!o[n] && o[n] !== 'missing', version: o[n] && o[n] !== 'missing' ? o[n].slice(0, 40) : '' });
     return {
       tools: { git: tool('git'), node: tool('node'), npm: tool('npm'), nginx: tool('nginx'), certbot: tool('certbot'), curl: tool('curl'), openssl: tool('openssl'),
         java: tool('java'), maven: tool('mvn'), dotnet: tool('dotnet'), php: tool('php'), composer: tool('composer'), go: tool('go'), python: tool('python3') },

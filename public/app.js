@@ -24,6 +24,13 @@ function h(tag, props, ...children) {
 }
 const $ = (sel, root = document) => root.querySelector(sel);
 
+/* The browser's own append() / replaceChildren() turn null, undefined and false into the TEXT "null" / "undefined" / "false".
+   Pages pass conditional pieces (`cond ? element : null`) all the time, so ignore empty values here once instead of in every call. */
+for (const m of ['append', 'prepend', 'replaceChildren']) {
+  const native = Element.prototype[m];
+  Element.prototype[m] = function (...nodes) { return native.apply(this, nodes.filter((x) => x !== null && x !== undefined && x !== false)); };
+}
+
 /* "What does this button do?": anything with a `cmd` shows the command it runs when hovered or focused. */
 (function commandTips() {
   let tip = null; let current = null;
@@ -561,7 +568,7 @@ function pageDashboard() {
     const i = sys.info;
     infoBox.replaceChildren(h('table', {}, h('tbody', {}, [
       ['Hostname', i.hostname], ['OS', i.os], ['Kernel', `${i.kernel} (${i.arch})`], ['CPU', `${i.cpuModel} × ${i.cpuCount}`],
-      ['Uptime', fmt.uptime(i.uptime)], ['Booted', fmt.date(i.bootTime)], ['Runtime', `Node ${i.node} as ${i.user}`],
+      ['Uptime', fmt.uptime(i.uptime)], ['Booted', fmt.date(i.bootTime)], ['Connected as', i.user || '—'],
       ['Addresses', i.interfaces.filter((x) => !x.internal && x.family === 'IPv4').map((x) => `${x.address} (${x.name})`).join(', ') || '–'],
       ...(sys.aws ? [['EC2 instance', `${sys.aws.instanceId} · ${sys.aws.instanceType}`], ['Zone', `${sys.aws.availabilityZone} (${sys.aws.region})`],
         ['Public IP', sys.aws.publicIp || '–'], ['AMI', sys.aws.amiId || '–']] : []),
