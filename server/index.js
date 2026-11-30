@@ -16,6 +16,7 @@ const { LaravelManager } = require('./lib/laravel');
 const { DatabaseManager } = require('./lib/databases');
 const { BackupManager } = require('./lib/backups');
 const { ComposeManager } = require('./lib/compose');
+const { RegistryManager } = require('./lib/registry');
 const { SecurityManager } = require('./lib/security');
 const { SshConfigManager } = require('./lib/sshconfig');
 const { MysqlPanel } = require('./lib/mysqlpanel');
@@ -40,7 +41,7 @@ function mergeEnvText(text, vars) {
 function createApp(overrides = {}) {
   const config = { ...loadConfig(), ...overrides };
   const store = new JsonStore(path.join(config.dataDir, 'panel.json'), {
-    users: [], sessions: {}, servers: [], apps: [], sites: [], deploys: [], laravel: [], settings: { alerts: { cpu: 90, mem: 90, disk: 90 } },
+    users: [], sessions: {}, servers: [], apps: [], sites: [], deploys: [], laravel: [], registries: [], settings: { alerts: { cpu: 90, mem: 90, disk: 90 } },
   });
   const audit = new AuditLog(path.join(config.dataDir, 'audit.log'));
   const auth = new Auth(store, { sessionHours: config.sessionHours });
@@ -52,6 +53,7 @@ function createApp(overrides = {}) {
   const laravel = new LaravelManager({ store, servers, config });
   const databases = new DatabaseManager({ servers, config });
   const compose = new ComposeManager({ config });
+  const registry = new RegistryManager({ store, vault });
   const sshconfig = new SshConfigManager({ servers, config });
   const mysqlp = new MysqlPanel({ store, vault, servers, config });
   const security = new SecurityManager({ servers, config, ssh: sshconfig });
@@ -327,6 +329,37 @@ function createApp(overrides = {}) {
     const b = await readJson(ctx.req);
     const r = await ops.dockerNetworkAction(ctx.srv.host, b);
     note(ctx, 'docker_network_' + b.action, b.name || '');
+    return r;
+  });
+
+  // --- docker registry logins (secrets travel on stdin only and are never logged or returned) ---
+  route('GET', '/api/registry/saved', 'admin', async () => ({ saved: registry.list() }));
+  route('POST', '/api/registry/saved', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const r = registry.save(b);
+    audit.write({ user: ctx.user.username, ip: ctx.ip, action: 'registry_save', detail: `${b.registry || 'Docker Hub'} as ${b.username}` });
+    return r;
+  });
+  route('POST', '/api/registry/saved/delete', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const rec = registry.find(String(b.id || ''));
+    registry.remove(rec.id);
+    audit.write({ user: ctx.user.username, ip: ctx.ip, action: 'registry_forget', detail: `${rec.registry || 'Docker Hub'} as ${rec.username}` });
+    return { ok: true };
+  });
+  scoped('GET', '/api/registry/logins', 'admin', async (ctx) => registry.logins(ctx.srv.host));
+  scoped('POST', '/api/registry/login', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const cred = b.savedId ? (() => { const rec = registry.find(String(b.savedId)); return { registry: rec.registry, username: rec.username, secret: registry.secretOf(rec) }; })() : b;
+    const r = await registry.login(ctx.srv.host, cred);
+    note(ctx, 'registry_login', `${r.registry} as ${r.username}`);
+    if (!b.savedId && b.remember === true) { registry.save({ ...cred, name: b.name }); note(ctx, 'registry_save', `${r.registry} as ${r.username}`); }
+    return r;
+  });
+  scoped('POST', '/api/registry/logout', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const r = await registry.logout(ctx.srv.host, b.registry);
+    note(ctx, 'registry_logout', String(b.registry || 'Docker Hub'));
     return r;
   });
 

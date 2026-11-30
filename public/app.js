@@ -659,6 +659,7 @@ function pageDocker() {
   const isAdmin = state.user.role === 'admin';
   const cBox = h('div', { class: 'card' }), iBox = h('div', { class: 'card', style: { marginTop: '14px' } });
   const vBox = h('div', { class: 'card', style: { marginTop: '14px' } }), nBox = h('div', { class: 'card', style: { marginTop: '14px' } });
+  const rBox = h('div', { class: 'card', style: { marginTop: '14px' } });
   async function dact(id, action) {
     if (['stop', 'kill', 'rm', 'restart'].includes(action) && !(await confirmDialog(`${action} container?`, id, action))) return;
     try { await api('/api/docker/action', { method: 'POST', body: { id, action } }); toast(`${action}: ok`); load(); } catch (e) { fail(e); }
@@ -769,6 +770,47 @@ function pageDocker() {
       h('div', { class: 'row', style: { marginTop: '8px', gap: '8px' } }, prompt, input, h('button', { class: 'primary', cmd: 'docker exec [-u <user>] [-w <dir>] <container> sh -c "<what you typed>"', onclick: runIt }, 'Run'))),
       { wide: true, actions: [{ label: 'Clear', onclick: () => out.replaceChildren() }, { label: 'Close', onclick: (x) => x() }] });
   }
+  const REGISTRY_PRESETS = ['', 'ghcr.io', 'quay.io', 'registry.gitlab.com', 'public.ecr.aws'];
+  function loginForm({ registry = '', username = '' } = {}) {
+    const reg = h('input', { value: registry, placeholder: 'empty = Docker Hub, or ghcr.io, registry.example.com:5000', list: 'reg-presets', style: { width: '100%' }, autocomplete: 'off' });
+    const presets = h('datalist', { id: 'reg-presets' }, REGISTRY_PRESETS.filter(Boolean).map((v) => h('option', { value: v })));
+    const user = h('input', { value: username, style: { width: '100%' }, autocomplete: 'off' });
+    const secret = h('input', { type: 'password', style: { width: '100%' }, autocomplete: 'new-password' });
+    const remember = h('input', { type: 'checkbox' });
+    modal('Log in to a registry', h('div', {}, presets, field('Registry', reg), field('Username', user, 'Amazon ECR uses AWS as the username; Google uses _json_key.'),
+      field('Password or access token', secret, 'Prefer an access token with read-only scope. Amazon ECR: paste the output of aws ecr get-login-password.'),
+      h('label', { class: 'row', style: { gap: '6px', alignItems: 'center' } }, remember, 'Remember in the panel (encrypted) so I can log in on other servers'),
+      h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '8px' } }, 'The secret is sent to the server on stdin, never in a command line. Docker keeps it in the server user\'s ~/.docker/config.json (base64, not encrypted) unless a credential helper is installed there.')),
+    { actions: [
+      { label: 'Cancel', onclick: (c) => c() },
+      { label: 'Log in', cls: 'primary', cmd: 'docker login [registry] -u <user> --password-stdin   # the secret is piped to stdin', onclick: async (close) => {
+        try { const r = await api('/api/registry/login', { method: 'POST', body: { registry: reg.value, username: user.value, secret: secret.value, remember: remember.checked } }); secret.value = ''; close(); toast(`Logged in to ${r.registry} as ${r.username}`); load(); } catch (e) { fail(e); }
+      } },
+    ] });
+  }
+  async function loadRegistries() {
+    if (!isAdmin) return;
+    const [lg, sv] = await Promise.all([api('/api/registry/logins').catch(() => ({ logins: [] })), api('/api/registry/saved').catch(() => ({ saved: [] }))]);
+    rBox.replaceChildren(h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, h('h2', { style: { margin: 0 } }, `Registry logins (${lg.logins.length})`),
+      h('button', { class: 'sm', cmd: 'docker login [registry] -u <user> --password-stdin', onclick: () => loginForm() }, 'Log in…')),
+      h('div', { class: 'muted', style: { fontSize: '12px', margin: '4px 0 8px' } }, 'Needed to pull or run private images. Applies to the user the panel runs Docker as on this server.'),
+      dataTable({
+        columns: [{ key: 'display', label: 'Registry' }, { key: 'username', label: 'User' }, { key: 'storedBy', label: 'Stored in' }],
+        rows: lg.logins, empty: 'Not logged in to any registry (public images work without it)',
+        rowActions: (l) => h('button', { class: 'sm danger', cmd: `docker logout ${l.display === 'Docker Hub' ? '' : l.registry}`, onclick: async () => {
+          if (!(await confirmDialog('Log out?', `Removes the stored login for ${l.display} on this server.`, 'Log out'))) return;
+          try { await api('/api/registry/logout', { method: 'POST', body: { registry: l.registry } }); toast('Logged out'); load(); } catch (e) { fail(e); }
+        } }, 'Log out'),
+      }),
+      h('h3', { style: { margin: '16px 0 6px' } }, `Saved in the panel (${sv.saved.length})`),
+      dataTable({
+        columns: [{ key: 'name', label: 'Name' }, { key: 'display', label: 'Registry' }, { key: 'username', label: 'User' }],
+        rows: sv.saved, empty: 'Nothing saved. Tick "Remember in the panel" when logging in to reuse a login on other servers.',
+        rowActions: (r) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+          h('button', { class: 'sm', cmd: `docker login ${r.registry} -u ${r.username} --password-stdin   # stored secret piped to stdin`, onclick: async () => { try { const x = await api('/api/registry/login', { method: 'POST', body: { savedId: r.id } }); toast(`Logged in to ${x.registry}`); load(); } catch (e) { fail(e); } } }, 'Log in here'),
+          h('button', { class: 'sm danger', cmd: 'panel: deletes the saved credential from the panel (servers stay logged in)', onclick: async () => { if (!(await confirmDialog('Forget saved login?', `${r.name}. Servers that are already logged in stay logged in.`, 'Forget'))) return; try { await api('/api/registry/saved/delete', { method: 'POST', body: { id: r.id } }); load(); } catch (e) { fail(e); } } }, 'Forget')),
+      }));
+  }
   async function inspect(kind, name) {
     try { const r = await api(`/api/docker/inspect?kind=${kind}&name=${encodeURIComponent(name)}`); modal(`${kind} ${name}`, h('pre', { class: 'out' }, r.output), { wide: true, actions: [{ label: 'Close', onclick: (x) => x() }] }); } catch (e) { fail(e); }
   }
@@ -801,7 +843,7 @@ function pageDocker() {
             if (!(await confirmDialog('Install Docker?', 'Installs the docker package with dnf on this server and starts it at boot.', 'Install'))) return;
             try { const j = await api('/api/provision/install', { method: 'POST', body: { tools: ['docker'] } }); logModal('Installing Docker', { url: `/api/jobs/log?id=${j.id}` }); } catch (e) { fail(e); }
           } }, 'Install Docker')) : null));
-      iBox.replaceChildren(); vBox.replaceChildren(); nBox.replaceChildren(); return;
+      iBox.replaceChildren(); vBox.replaceChildren(); nBox.replaceChildren(); rBox.replaceChildren(); return;
     }
     cBox.replaceChildren(h('h2', {}, `Containers (${r.containers.length})`), dataTable({
       columns: [
@@ -847,11 +889,12 @@ function pageDocker() {
           isAdmin ? h('button', { class: 'sm', cmd: `docker network inspect ${n.name}`, onclick: () => inspect('network', n.name) }, 'Inspect') : null,
           isAdmin && !n.builtin ? h('button', { class: 'sm danger', cmd: `docker network rm ${n.name}`, onclick: async () => { if (await confirmDialog('Remove network?', n.name, 'Remove')) dockerObj('network', { action: 'rm', name: n.name }, 'Network removed'); } }, 'Remove') : null),
       }));
+    await loadRegistries();
   }
   poll(load, 8000);
   return h('div', {}, pageHeader('Docker', 'Containers and images', isAdmin ? h('span', { class: 'row' },
     h('button', { class: 'primary', cmd: 'docker run -d …   # opens the form', onclick: () => createContainer() }, 'Create container'),
-    h('button', { cmd: 'docker pull <image>  /  docker build -t <tag> …', onclick: createImage }, 'Create image')) : null), cBox, iBox, vBox, nBox);
+    h('button', { cmd: 'docker pull <image>  /  docker build -t <tag> …', onclick: createImage }, 'Create image')) : null), cBox, iBox, vBox, nBox, rBox);
 }
 
 // ---------------------------------------------------------------- docker compose
