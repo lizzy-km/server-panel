@@ -179,6 +179,30 @@ port-forward), or put it behind an ALB / nginx / Caddy with TLS and set `PANEL_S
 sudoers rules for `systemctl`, `journalctl` and `dnf`); `--with-cron` / `--with-docker` set those up there. It is off by default because the
 panel is meant to manage remote servers.
 
+## Run the panel in Docker
+
+```bash
+cp .env.example .env
+sed -i "s/^PANEL_SECRET=.*/PANEL_SECRET=$(openssl rand -hex 32)/" .env   # encrypts stored SSH keys - back it up
+docker compose up -d --build
+docker compose logs panel | grep -i "setup token"                          # first-run token for the admin account
+```
+
+Open `http://127.0.0.1:8080`. The image is `node:22-alpine`, runs as an unprivileged user with a read-only root filesystem, all capabilities
+dropped and a health check; dependencies are vendored so the build needs no npm. Users, servers, encrypted keys and the audit log live in
+the `panel-data` volume.
+
+| Task | Command |
+|---|---|
+| Logs / status | `docker compose logs -f panel` / `docker compose ps` |
+| Upgrade | `git pull && docker compose up -d --build` (data is kept) |
+| Back up data | `./deploy/docker/backup-data.sh` (restore: `./deploy/docker/backup-data.sh restore FILE.tar.gz`) |
+| Automatic HTTPS | set `PANEL_DOMAIN`, `PANEL_SECURE_COOKIES=true`, `PANEL_PUBLIC_URL=https://<domain>` in `.env`, then `docker compose --profile https up -d --build` (Caddy gets a Let's Encrypt certificate; ports 80/443 must be reachable) |
+
+The port is published on `127.0.0.1` only (`PUBLISH_ADDR` / `PUBLISH_PORT` change it); do not set `PUBLISH_ADDR=0.0.0.0` without TLS in front.
+The container manages **remote servers over SSH** - it cannot manage the Docker host itself (`PANEL_ENABLE_LOCAL` is not supported in the container).
+From inside a container, reach servers by their normal IP/hostname; use `host.docker.internal` (add `extra_hosts: ["host.docker.internal:host-gateway"]`) for a server on the Docker host.
+
 ## Vendored dependencies
 
 `node_modules/` is committed on purpose (so installs work on networks that block npm and the exact audited versions are what runs):
