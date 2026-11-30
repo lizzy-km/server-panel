@@ -76,7 +76,7 @@ class ComposeManager {
     return {
       services: jsonRows(r.stdout).map((o) => ({
         name: o.Name, service: o.Service, image: o.Image, state: o.State, health: o.Health || '', status: o.Status || '',
-        ports: typeof o.Ports === 'string' ? o.Ports : (o.Publishers || []).filter((p) => p.PublishedPort).map((p) => `${p.PublishedPort}->${p.TargetPort}/${p.Protocol}`).join(', '),
+        ports: typeof o.Ports === 'string' ? o.Ports : (o.Publishers || []).filter((p) => p.PublishedPort).map((p) => `${p.URL ? p.URL + ':' : ''}${p.PublishedPort}->${p.TargetPort}/${p.Protocol}`).join(', '),
       })),
     };
   }
