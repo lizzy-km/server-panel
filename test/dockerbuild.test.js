@@ -238,3 +238,58 @@ test('port test: points at the image\'s declared port when the mapping targets a
   await ops.dockerProbe(bad, 'web', 80);
   assert.ok(!calls.includes('image'), 'an image reference that is not a sha256 id is never passed to docker');
 });
+
+test('port test: reads what the app listens on inside the container from /proc/<pid>/net/tcp', () => {
+  const real = `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 25899 1 00000000bb2cb311 100 0 0 10 0
+   1: 00000000:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 25898 1 0000000014cc4cc6 100 0 0 10 0
+   2: 0242AC11:C350 0242AC11:0050 01 00000000:00000000 00:00000000 00000000  1000        0 25000 1 0000000000000000 20 4 30 10 -1
+   3: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 25897 1 0000000000000000 100 0 0 10 0`;
+  assert.deepEqual(ops.parseProcNetTcp(real), [{ port: 3000, loopback: false }, { port: 8080, loopback: false }], '8080 is also open on all interfaces, which wins over loopback; established sockets are ignored');
+  assert.deepEqual(ops.parseProcNetTcp(real.split('\n').filter((l) => !/ 3: /.test(l)).join('\n')), [{ port: 3000, loopback: false }, { port: 8080, loopback: true }]);
+  const v6 = `  sl  local_address                         remote_address                        st
+   0: 00000000000000000000000001000000:0050 00000000000000000000000000000000:0000 0A 00000000:00000000
+   1: 00000000000000000000000000000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000
+   2: 0000000000000000FFFF00000100007F:0CEA 00000000000000000000000000000000:0000 0A 00000000:00000000`;
+  assert.deepEqual(ops.parseProcNetTcp(v6), [{ port: 80, loopback: true }, { port: 3306, loopback: true }, { port: 8080, loopback: false }]);
+  assert.deepEqual(ops.parseProcNetTcp(''), []);
+  assert.deepEqual(ops.parseProcNetTcp('garbage\n;rm -rf /'), []);
+});
+
+test('port test: explains loopback-only, wrong port, not-HTTP and nothing-listening', () => {
+  const A = ops.listenAdvice;
+  assert.equal(A([], 18080, 80).kind, 'none');
+  let r = A([{ port: 8080, loopback: true }], 18080, 8080);
+  assert.equal(r.kind, 'loopback'); assert.match(r.text, /0\.0\.0\.0/);
+  r = A([{ port: 8080, loopback: false }], 18080, 9999);
+  assert.equal(r.kind, 'otherport'); assert.match(r.text, /Run it again with 18080:8080/);
+  r = A([{ port: 5432, loopback: false }], 15432, 5432);
+  assert.equal(r.kind, 'nothttp'); assert.match(r.text, /database/);
+  assert.equal(A([{ port: 8080, loopback: true }], 18080, 9999).kind, 'loopback', 'only loopback sockets exist');
+});
+
+test('port test: uses the inside view for the verdict (not-HTTP is a warning, not an error)', async () => {
+  const mk = (tcp) => ({
+    runPriv: async (c, a) => (a[0] === 'inspect' ? { ok: true, stdout: JSON.stringify({ State: { Running: true, Status: 'running', Pid: 4242 }, HostConfig: { PortBindings: { '5432/tcp': [{ HostIp: '0.0.0.0', HostPort: '15432' }] } } }), stderr: '' }
+      : c === 'cat' ? (a[0] === '/proc/4242/net/tcp' ? { ok: false, stdout: tcp, stderr: 'cat: /proc/4242/net/tcp6: No such file' } : { ok: false, stdout: '', stderr: '' })
+      : { ok: true, stdout: '', stderr: '' }),
+    run: async () => ({ ok: true, stdout: 'http 52 000\nhttps 35 000\n', stderr: '' }),
+  });
+  const listen = (hexPort, addr = '00000000') => `  sl  local_address rem_address   st\n   0: ${addr}:${hexPort} 00000000:0000 0A 00000000:00000000\n`;
+  let r = await ops.dockerProbe(mk(listen('1538')), 'db', 15432); // 0x1538 = 5432
+  assert.deepEqual([r.verdict.level, r.verdict.code], ['warn', 'nothttp']);
+  assert.match(r.advice, /not a web service|probably not a web service/);
+  assert.match(r.checks.at(-1).detail, /5432 \(all interfaces\)/);
+  r = await ops.dockerProbe(mk(listen('1F90')), 'db', 15432); // app on 8080, mapping targets 5432
+  assert.equal(r.verdict.code, 'noreply'); assert.match(r.advice, /listens on port 8080 inside the container, not 5432\. Run it again with 15432:8080/);
+  r = await ops.dockerProbe(mk(listen('1538', '0100007F')), 'db', 15432);
+  assert.match(r.advice, /127\.0\.0\.1:5432 inside the container/);
+  r = await ops.dockerProbe(mk(''), 'db', 15432);
+  assert.equal(r.checks.some((c) => /listens on inside/.test(c.label)), false, 'no inside view when the socket table cannot be read: falls back to the generic advice');
+  for (const bad of [{ Pid: '4242; id' }, { Pid: -1 }, { Pid: 0 }]) {
+    const calls = [];
+    const h = { runPriv: async (c, a) => { calls.push(c); return a[0] === 'inspect' ? { ok: true, stdout: JSON.stringify({ State: { Running: true, Pid: bad.Pid }, HostConfig: { PortBindings: { '80/tcp': [{ HostPort: '80' }] } } }), stderr: '' } : { ok: true, stdout: '', stderr: '' }; }, run: async () => ({ ok: true, stdout: 'http 52 000\n', stderr: '' }) };
+    await ops.dockerProbe(h, 'web', 80);
+    assert.ok(!calls.includes('cat'), `a pid like ${JSON.stringify(bad.Pid)} is never put into a path`);
+  }
+});

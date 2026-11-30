@@ -466,6 +466,36 @@ function classifyProbe(lines) {
   return { level: 'bad', code: 'error', message: `The connection test failed (curl exit ${rc}).` };
 }
 
+/**
+ * Listening TCP sockets from /proc/<pid>/net/tcp(6) (state 0A). Reading these for a container's main process shows what the app really
+ * listens on INSIDE the container, with no tools needed in the image. -> [{port, loopback}] (a port bound on any interface wins over loopback).
+ */
+function parseProcNetTcp(text) {
+  const by = new Map();
+  for (const line of String(text || '').split('\n')) {
+    const m = /^\s*\d+:\s+([0-9A-Fa-f]{8}|[0-9A-Fa-f]{32}):([0-9A-Fa-f]{4})\s+[0-9A-Fa-f:]+\s+0A\b/.exec(line);
+    if (!m) continue;
+    const addr = m[1].toUpperCase();
+    const port = parseInt(m[2], 16);
+    const loopback = addr.length === 8 ? addr.endsWith('7F') : (addr === '00000000000000000000000001000000' || /^0000000000000000FFFF0000.*7F$/.test(addr));
+    const prev = by.get(port);
+    by.set(port, { port, loopback: prev ? prev.loopback && loopback : loopback });
+  }
+  return [...by.values()].sort((a, b) => a.port - b.port);
+}
+
+/** What to tell the user, given what the app listens on inside the container and the container port that was mapped. */
+function listenAdvice(listeners, hostPort, containerPort) {
+  const open = listeners.filter((l) => !l.loopback).map((l) => l.port);
+  const loop = listeners.filter((l) => l.loopback).map((l) => l.port);
+  const here = listeners.find((l) => l.port === containerPort);
+  if (!listeners.length) return { kind: 'none', text: 'Nothing is listening on any TCP port inside the container. The app is still starting, has crashed, or is not a network service. Read the logs below.' };
+  if (here && here.loopback) return { kind: 'loopback', text: `The app listens on 127.0.0.1:${containerPort} inside the container, so Docker cannot reach it. Make it listen on 0.0.0.0 (often a HOST, BIND or listen-address setting), then run it again.` };
+  if (here) return { kind: 'nothttp', text: `The app listens on port ${containerPort} but does not answer HTTP. It is probably not a web service (a database, cache or SSH, for example) or expects another protocol such as TLS. The port itself is working; this test cannot go further.` };
+  if (open.length) return { kind: 'otherport', text: `The app listens on port ${open.join(', ')} inside the container, not ${containerPort}. Run it again with ${hostPort}:${open[0]} (hostPort:containerPort) in Create container.` };
+  return { kind: 'loopback', text: `The app listens only on 127.0.0.1 (port ${loop.join(', ')}) inside the container, so Docker cannot reach it. Make it listen on 0.0.0.0, then run it again.` };
+}
+
 async function dockerProbe(host, id, port) {
   if (!DOCKER_ID_RE.test(id)) throw httpError(400, 'Invalid container id');
   const hostPort = Number(port);
@@ -504,7 +534,20 @@ async function dockerProbe(host, id, port) {
     try { exposed = Object.keys(JSON.parse(im.stdout.trim()) || {}).filter((x) => /\/tcp$/.test(x)).map((x) => Number(x.split('/')[0])); } catch { exposed = []; }
   }
   const mappedC = mapped ? Number(String(mapped.containerPort).split('/')[0]) : null;
-  const portHint = (verdict.code === 'noreply' || verdict.code === 'refused') && mapped && exposed.length && !exposed.includes(mappedC)
+  // what the app really listens on inside the container (kernel socket table of its network namespace)
+  let inside = null;
+  const pid = Number(st.Pid);
+  if (running && mapped && verdict.level !== 'ok' && Number.isInteger(pid) && pid > 0) {
+    const t = await host.runPriv('cat', [`/proc/${pid}/net/tcp`, `/proc/${pid}/net/tcp6`], { timeout: 10000 });
+    if (t.stdout) inside = parseProcNetTcp(t.stdout);
+  }
+  let insideAdvice = null;
+  if (inside) {
+    insideAdvice = listenAdvice(inside, hostPort, mappedC);
+    checks.push({ ok: insideAdvice.kind === 'nothttp', label: 'Ports the app listens on inside the container', detail: inside.length ? inside.map((l) => `${l.port} (${l.loopback ? 'only 127.0.0.1, unreachable from outside' : 'all interfaces'})`).join(', ') : 'none' });
+    if (insideAdvice.kind === 'nothttp') verdict = { level: 'warn', code: 'nothttp', message: `The app listens on port ${mappedC} but does not answer HTTP, so it is probably not a web service.` };
+  }
+  const portHint = insideAdvice ? insideAdvice.text : (verdict.code === 'noreply' || verdict.code === 'refused') && mapped && exposed.length && !exposed.includes(mappedC)
     ? `The image declares port ${exposed.join(', ')} but this container maps ${hostPort} to ${mappedC}. Try ${hostPort}:${exposed[0]} (hostPort:containerPort) in Create container.` : '';
   const advice = portHint || (verdict.level === 'ok'
     ? `It works on the server. If your browser still cannot open it, allow inbound TCP port ${hostPort} in the server's security group / firewall${mapped && /^127\./.test(String(((bindings[mapped.containerPort] || [])[0] || {}).HostIp || '')) ? ' and publish it on 0.0.0.0 instead of 127.0.0.1' : ''}.`
@@ -725,7 +768,7 @@ async function writeCrontab(host, content) {
 
 module.exports = {
   listServices, serviceAction, serviceStatus, parseUnits, UNIT_RE,
-  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerNetworks, dockerStats, dockerExec, dockerDiskUsage, dockerPrune, dockerPruneArgs, dockerLimits, dockerUpdate, dockerUpdateArgs, parseMemory, dockerProbe, classifyProbe, dockerInspect, dockerVolumeAction, dockerNetworkAction,
+  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerNetworks, dockerStats, dockerExec, dockerDiskUsage, dockerPrune, dockerPruneArgs, dockerLimits, dockerUpdate, dockerUpdateArgs, parseMemory, dockerProbe, classifyProbe, parseProcNetTcp, listenAdvice, dockerInspect, dockerVolumeAction, dockerNetworkAction,
   FileManager, LogReader, filterLines,
   readCrontab, writeCrontab, validateCrontab,
 };
