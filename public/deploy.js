@@ -37,7 +37,10 @@ function tabs(defs, initial, onSelect) {
   }
   for (const d of defs) { buttons[d.id] = h('button', { role: 'tab', onclick: () => select(d.id) }, d.label); bar.append(buttons[d.id]); }
   select(initial || defs[0].id);
-  return h('div', {}, bar, body);
+  const wrap = h('div', {}, bar, body);
+  wrap.select = select;
+  wrap.setLabel = (id, text) => { if (buttons[id]) buttons[id].textContent = text; };
+  return wrap;
 }
 
 function copyRow(value, label) {
@@ -145,12 +148,12 @@ const parseEnvLines = (text) => {
 };
 
 // ---------------------------------------------------------------- readiness (prepare server)
-function readinessCard() {
+function readinessCard(onChanged) {
   const box = h('div', { class: 'card', style: { marginBottom: '14px' } });
   async function load() {
-    box.replaceChildren(h('h2', {}, 'Server readiness'), h('div', { class: 'muted' }, 'Checking…'));
+    box.replaceChildren(h('h2', {}, 'Server setup'), h('div', { class: 'muted' }, 'Checking…'));
     let r;
-    try { r = await api('/api/provision/status'); } catch (e) { box.replaceChildren(h('h2', {}, 'Server readiness'), h('div', { class: 'notice' }, e.message)); return; }
+    try { r = await api('/api/provision/status'); } catch (e) { box.replaceChildren(h('h2', {}, 'Server setup'), h('div', { class: 'notice' }, e.message)); return; }
     const core = ['git', 'nginx', 'certbot'];
     const runtimes = ['node', 'php', 'composer', 'java', 'maven', 'dotnet', 'go', 'python'];
     const missingCore = core.filter((t) => !r.tools[t].installed);
@@ -158,11 +161,11 @@ function readinessCard() {
       const t = r.tools[k]; const ok = t.installed;
       const el = h('span', { class: 'chip ' + (ok ? 'ok' : optional ? '' : 'bad'), title: ok ? 'installed' : (isAdminUser() ? 'click to install' : 'not installed'), style: !ok && isAdminUser() ? { cursor: 'pointer' } : {} },
         ok ? '✓' : optional ? '＋' : '✕', ` ${TOOL_LABEL[k] || k}`, t.version ? h('span', { class: 'muted' }, ` ${t.version}`) : null);
-      if (!ok && isAdminUser()) el.addEventListener('click', () => installDialog([k], load));
+      if (!ok && isAdminUser()) el.addEventListener('click', () => installDialog([k], () => { load(); if (onChanged) onChanged(); }));
       return el;
     };
     box.replaceChildren(
-      h('h2', {}, 'Server readiness', isAdminUser() && missingCore.length ? h('button', { class: 'sm primary', cmd: 'dnf -y install <the missing tools>   # you pick which ones in the next step', onclick: () => installDialog(missingCore, load) }, 'Install missing…') : h('button', { class: 'sm', cmd: 'node --version; git --version; php -v; java -version; dotnet --version; go version ...   # asks each tool for its version', onclick: load }, 'Re-check')),
+      h('h2', {}, 'Server setup', isAdminUser() && missingCore.length ? h('button', { class: 'sm primary', cmd: 'dnf -y install <the missing tools>   # you pick which ones in the next step', onclick: () => installDialog(missingCore, () => { load(); if (onChanged) onChanged(); }) }, 'Install missing…') : h('button', { class: 'sm', cmd: 'node --version; git --version; php -v; java -version; dotnet --version; go version ...   # asks each tool for its version', onclick: load }, 'Re-check')),
       h('div', { class: 'chips' }, core.map((k) => chip(k, false)), h('span', { class: 'chip ' + (r.sudo === 'no' ? 'bad' : 'ok') }, r.sudo === 'no' ? '✕ passwordless sudo' : '✓ ' + (r.sudo === 'root' ? 'root' : 'sudo'))),
       h('div', { class: 'muted', style: { margin: '10px 0 6px', fontSize: '12.5px' } }, 'Runtimes for your apps (click a missing one to install it; the new-app form also offers this automatically):'),
       h('div', { class: 'chips' }, runtimes.map((k) => chip(k, true))),
@@ -361,11 +364,13 @@ function pageDeploy() {
   const admin = isAdminUser();
   const box = h('div', { class: 'card' });
   let apps = [];
+  let setCount = null; // set below: updates the Apps tab label
   async function load() {
     await loadPresets();
     const r = await api('/api/apps');
     apps = r.apps;
-    box.replaceChildren(h('h2', {}, `Apps (${apps.length})`), apps.length ? dataTable({
+    if (typeof setCount === 'function') setCount(apps.length);
+    box.replaceChildren(apps.length ? dataTable({
       columns: [
         { key: 'name', label: 'App', render: (x) => h('a', { href: `#/deploy/${x.id}` }, x.name) },
         { key: 'repoUrl', label: 'Source', render: (x) => h('span', { class: 'mono' }, `${x.repoUrl.replace(/^https:\/\//, '').replace(/\.git$/, '')} @ ${x.branch}`) },
@@ -378,10 +383,29 @@ function pageDeploy() {
         h('button', { class: 'sm', onclick: () => { location.hash = `#/deploy/${x.id}`; } }, 'Open')),
     }) : h('div', { class: 'empty' }, admin ? 'No apps yet. Create one to deploy a Node.js project from Git.' : 'No apps yet.'));
   }
-  poll(load, 8000);
-  return h('div', {}, pageHeader('Deploy', `Node.js apps on ${(currentServer() || {}).name || 'this server'}: Git → build → zero-downtime switch → health check → auto-rollback`,
+  // the Apps list comes first; the Laravel apps and the server setup are one tab away, and a warning strip only shows when tools are missing
+  const strip = h('div', { class: 'strip hidden', role: 'status' });
+  const pageTabs = tabs([
+    { id: 'apps', label: 'Apps', render: () => { poll(load, 8000); return box; } },
+    { id: 'laravel', label: 'Laravel apps', render: () => laravelCard((list) => pageTabs.setLabel('laravel', `Laravel apps (${list.length})`)) },
+    { id: 'setup', label: 'Server setup', render: () => readinessCard(refreshStrip) },
+  ], 'apps');
+  setCount = (n) => pageTabs.setLabel('apps', `Apps (${n})`);
+  async function refreshStrip() {
+    let r;
+    try { r = await api('/api/provision/status'); } catch { strip.classList.add('hidden'); return; }
+    const missing = ['git', 'nginx', 'certbot'].filter((t) => !r.tools[t].installed);
+    if (!missing.length && r.sudo !== 'no') { strip.classList.add('hidden'); return; }
+    strip.className = 'strip warn';
+    strip.replaceChildren(h('span', { class: 'grow' }, missing.length ? `Not installed on this server: ${missing.map((t) => TOOL_LABEL[t] || t).join(', ')}. ` : '', r.sudo === 'no' ? `User “${r.user}” has no passwordless sudo, so deploys cannot create services.` : ''),
+      admin && missing.length ? h('button', { class: 'sm primary', cmd: 'dnf -y install <the missing tools>   # you pick which ones in the next step', onclick: () => installDialog(missing, refreshStrip) }, 'Install…') : null,
+      h('button', { class: 'sm', onclick: () => pageTabs.select('setup') }, 'Details'));
+  }
+  refreshStrip();
+  api('/api/laravel').then((r) => pageTabs.setLabel('laravel', `Laravel apps (${r.apps.length})`)).catch(() => {});
+  return h('div', {}, pageHeader('Deploy', `Apps on ${(currentServer() || {}).name || 'this server'}: Git → build → zero-downtime switch → health check → auto-rollback`,
     admin ? h('button', { class: 'primary', onclick: () => newAppDialog(apps, (a) => { location.hash = `#/deploy/${a.id}`; }) }, 'New app') : null),
-    readinessCard(), laravelCard(), box);
+    strip, pageTabs);
 }
 
 async function deployNow(app, after) {

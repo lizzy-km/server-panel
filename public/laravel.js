@@ -73,7 +73,7 @@ function laravelCard(onChange) {
     const r = await api('/api/laravel');
     if (isAdminUser()) { try { suggestions = (await api('/api/nginx/discover')).sites.map((s) => s.laravelPath).filter(Boolean); } catch { suggestions = []; } }
     const apps = r.apps;
-    box.replaceChildren(h('h2', {}, `PHP / Laravel apps (${apps.length})`, isAdminUser() ? h('button', { class: 'sm primary', cmd: 'panel: opens the form to add an existing app', onclick: () => adoptLaravelDialog((a) => { location.hash = `#/deploy/laravel/${a.id}`; }, [...new Set(suggestions)]) }, 'Add existing app') : null),
+    box.replaceChildren(h('h2', {}, 'Existing PHP / Laravel apps', isAdminUser() ? h('button', { class: 'sm primary', cmd: 'panel: opens the form to add an existing app', onclick: () => adoptLaravelDialog((a) => { location.hash = `#/deploy/laravel/${a.id}`; }, [...new Set(suggestions)]) }, 'Add existing app') : null),
       apps.length ? dataTable({
         columns: [
           { key: 'name', label: 'App', render: (x) => h('a', { href: `#/deploy/laravel/${x.id}` }, x.name) },
