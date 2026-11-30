@@ -323,6 +323,12 @@ function createApp(overrides = {}) {
     note(ctx, 'docker_update', `${b.id}: ${['memory', 'memoryReservation', 'swap', 'cpus', 'pidsLimit', 'restart'].filter((k) => b[k] !== undefined && b[k] !== 'keep').map((k) => `${k}=${b[k]}`).join(' ')}`);
     return r;
   });
+  scoped('POST', '/api/docker/probe', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const r = await ops.dockerProbe(ctx.srv.host, String(b.id || ''), b.port);
+    note(ctx, 'docker_probe', `${b.id}:${b.port} -> ${r.verdict.code}`);
+    return r;
+  });
   scoped('GET', '/api/docker/df', 'user', async (ctx) => ops.dockerDiskUsage(ctx.srv.host));
   scoped('POST', '/api/docker/prune', 'admin', async (ctx) => {
     const b = await readJson(ctx.req);

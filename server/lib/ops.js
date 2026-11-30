@@ -437,6 +437,81 @@ async function dockerUpdate(host, id, spec) {
   return { ok: true, limits: await dockerLimits(host, id) };
 }
 
+// ---- "why can't I open this port?" ----
+const PROBE_SCRIPT = (port) => `P=${Number(port)}
+if command -v curl >/dev/null 2>&1; then
+  o=$(curl -sS -o /dev/null -m 6 -w '%{http_code}' "http://127.0.0.1:$P/" 2>&1); rc=$?
+  echo "http $rc \${o:0:3}"
+  case $rc in 35|52|56|60) o=$(curl -sSk -o /dev/null -m 6 -w '%{http_code}' "https://127.0.0.1:$P/" 2>&1); rc=$?; echo "https $rc \${o:0:3}";; esac
+else
+  if (exec 3<>/dev/tcp/127.0.0.1/$P) 2>/dev/null; then echo "tcp 0 000"; else echo "tcp 7 000"; fi
+fi
+`;
+
+/** Turn the probe's output lines ("http 0 200", "https 35 000", "tcp 7 000") into a verdict. Pure, so it can be tested. */
+function classifyProbe(lines) {
+  const tries = lines.map((l) => l.trim().split(/\s+/)).filter((x) => x.length >= 3).map(([scheme, rc, code]) => ({ scheme, rc: Number(rc), code }));
+  const ok = tries.find((t) => t.rc === 0);
+  if (ok) return ok.scheme === 'tcp'
+    ? { level: 'ok', code: 'open', message: 'The port accepts connections on the server (curl is not installed there, so HTTP was not tested).' }
+    : { level: 'ok', code: 'ok', message: `The app answers on the server: HTTP ${ok.code} (${ok.scheme}).`, status: Number(ok.code) };
+  // the first attempt (plain HTTP) decides; the https retry only matters when it succeeded (handled above) or fails for a TLS reason of its own
+  const last = tries.length > 1 && tries[tries.length - 1].rc === 60 ? tries[tries.length - 1] : tries[0];
+  if (!last) return { level: 'bad', code: 'noresult', message: 'The test produced no result.' };
+  const rc = last.rc;
+  if (rc === 7) return { level: 'bad', code: 'refused', message: 'Nothing is listening on this port on the server (connection refused). The container is not publishing it, or Docker has not set it up.' };
+  if (rc === 28) return { level: 'bad', code: 'timeout', message: 'The port did not answer within 6 seconds. The app may be overloaded or hanging.' };
+  if (rc === 52 || rc === 56) return { level: 'bad', code: 'noreply', message: 'The port accepts connections but the app inside the container sends no HTTP answer. It may not be listening on the container port you mapped, may still be starting, or may not speak HTTP.' };
+  if (rc === 35 || rc === 60) return { level: 'warn', code: 'tls', message: 'The port speaks TLS but the certificate or handshake failed from the server itself.' };
+  return { level: 'bad', code: 'error', message: `The connection test failed (curl exit ${rc}).` };
+}
+
+async function dockerProbe(host, id, port) {
+  if (!DOCKER_ID_RE.test(id)) throw httpError(400, 'Invalid container id');
+  const hostPort = Number(port);
+  if (!Number.isInteger(hostPort) || hostPort < 1 || hostPort > 65535) throw httpError(400, 'Invalid port');
+  const insp = await host.runPriv('docker', ['inspect', '--format', '{{json .}}', id], { timeout: 20000 });
+  if (!insp.ok) throw httpError(404, 'No such container');
+  const o = jsonLines(insp.stdout)[0] || {};
+  const st = o.State || {};
+  const bindings = (o.HostConfig || {}).PortBindings || {};
+  const publishes = Object.entries(bindings).flatMap(([cport, list]) => (list || []).map((b) => ({ hostPort: Number(b.HostPort), containerPort: cport })));
+  const checks = [];
+  const running = !!st.Running && !st.Restarting;
+  checks.push({ ok: running, label: 'Container is running', detail: running ? `Up since ${String(st.StartedAt || '').slice(0, 19).replace('T', ' ')}` : st.Restarting ? 'It keeps restarting (crash loop)' : `Status "${st.Status || 'unknown'}"${st.ExitCode !== undefined ? `, exit code ${st.ExitCode}` : ''}${st.OOMKilled ? ', killed for using too much memory' : ''}` });
+  const mapped = publishes.find((p) => p.hostPort === hostPort);
+  checks.push({ ok: !!mapped, label: `Port ${hostPort} is published by the container`, detail: mapped ? `${hostPort} → ${mapped.containerPort}` : (publishes.length ? `It publishes: ${publishes.map((p) => `${p.hostPort} → ${p.containerPort}`).join(', ')}` : 'It publishes no ports') });
+  let verdict;
+  let probeRaw = '';
+  if (!running) verdict = { level: 'bad', code: 'notrunning', message: st.Restarting ? 'The container keeps restarting, so the port is only up for moments. Read the logs below.' : 'The container is not running. Start it, and read the logs below if it stops again.' };
+  else if (!mapped) verdict = { level: 'bad', code: 'notpublished', message: `This container does not publish port ${hostPort}. Run it again with a port mapping (hostPort:containerPort).` };
+  else {
+    const r = await host.run('bash', ['-s'], { stdin: PROBE_SCRIPT(hostPort), timeout: 25000 });
+    probeRaw = r.stdout;
+    verdict = classifyProbe(r.stdout.split('\n').filter(Boolean));
+    checks.push({ ok: verdict.level === 'ok', label: 'HTTP request from the server to 127.0.0.1:' + hostPort, detail: verdict.message });
+  }
+  let logs = '';
+  if (verdict.level !== 'ok') {
+    const l = await host.runPriv('docker', ['logs', '--tail', '15', id], { timeout: 15000 });
+    logs = (l.stdout + l.stderr).trim().slice(-4000);
+  }
+  // the image's declared ports (EXPOSE): if the mapping points elsewhere, that is the most likely mistake
+  // (read from the IMAGE: publishing a port also adds it to the container's own exposed list)
+  let exposed = [];
+  if (verdict.level !== 'ok' && /^sha256:[0-9a-f]{64}$/.test(String(o.Image || ''))) {
+    const im = await host.runPriv('docker', ['image', 'inspect', '--format', '{{json .Config.ExposedPorts}}', o.Image], { timeout: 15000 });
+    try { exposed = Object.keys(JSON.parse(im.stdout.trim()) || {}).filter((x) => /\/tcp$/.test(x)).map((x) => Number(x.split('/')[0])); } catch { exposed = []; }
+  }
+  const mappedC = mapped ? Number(String(mapped.containerPort).split('/')[0]) : null;
+  const portHint = (verdict.code === 'noreply' || verdict.code === 'refused') && mapped && exposed.length && !exposed.includes(mappedC)
+    ? `The image declares port ${exposed.join(', ')} but this container maps ${hostPort} to ${mappedC}. Try ${hostPort}:${exposed[0]} (hostPort:containerPort) in Create container.` : '';
+  const advice = portHint || (verdict.level === 'ok'
+    ? `It works on the server. If your browser still cannot open it, allow inbound TCP port ${hostPort} in the server's security group / firewall${mapped && /^127\./.test(String(((bindings[mapped.containerPort] || [])[0] || {}).HostIp || '')) ? ' and publish it on 0.0.0.0 instead of 127.0.0.1' : ''}.`
+    : '');
+  return { verdict, checks, logs, advice, raw: probeRaw.trim() };
+}
+
 // ======================= Files =======================
 
 class FileManager {
@@ -650,7 +725,7 @@ async function writeCrontab(host, content) {
 
 module.exports = {
   listServices, serviceAction, serviceStatus, parseUnits, UNIT_RE,
-  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerNetworks, dockerStats, dockerExec, dockerDiskUsage, dockerPrune, dockerPruneArgs, dockerLimits, dockerUpdate, dockerUpdateArgs, parseMemory, dockerInspect, dockerVolumeAction, dockerNetworkAction,
+  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerNetworks, dockerStats, dockerExec, dockerDiskUsage, dockerPrune, dockerPruneArgs, dockerLimits, dockerUpdate, dockerUpdateArgs, parseMemory, dockerProbe, classifyProbe, dockerInspect, dockerVolumeAction, dockerNetworkAction,
   FileManager, LogReader, filterLines,
   readCrontab, writeCrontab, validateCrontab,
 };

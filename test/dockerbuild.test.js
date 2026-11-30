@@ -175,3 +175,66 @@ test('docker limits: create adds memory/cpus; update and inspect go through the 
   const swapErr = { runPriv: async (c, args) => (args[0] === 'inspect' ? { ok: true, stdout: insp, stderr: '' } : { ok: false, stdout: '', stderr: 'Error response from daemon: Memory limit should be smaller than already set memoryswap limit, update the memoryswap at the same time' }) };
   await assert.rejects(ops.dockerUpdate(swapErr, 'web', { memory: '600m' }), (e) => /No swap/.test(e.message));
 });
+
+test('port test: curl results are turned into plain verdicts', () => {
+  const C = ops.classifyProbe;
+  assert.deepEqual([C(['http 0 200']).level, C(['http 0 200']).status], ['ok', 200]);
+  assert.equal(C(['http 0 404']).level, 'ok', 'any HTTP answer means the app is up');
+  assert.equal(C(['http 7 000']).code, 'refused');
+  assert.equal(C(['http 28 000']).code, 'timeout');
+  assert.equal(C(['http 52 000']).code, 'noreply');
+  assert.equal(C(['http 56 000']).code, 'noreply');
+  assert.equal(C(['http 52 000', 'https 0 200']).code, 'ok', 'plain HTTP fails but the port speaks https');
+  assert.match(C(['http 35 000', 'https 0 301']).message, /https/);
+  assert.equal(C(['http 52 000', 'https 35 000']).code, 'noreply', 'a failed https retry does not turn "app sends no answer" into a TLS problem');
+  assert.equal(C(['http 52 000', 'https 60 000']).code, 'tls');
+  assert.equal(C(['http 35 000']).code, 'tls');
+  assert.equal(C(['tcp 0 000']).code, 'open');
+  assert.equal(C(['tcp 7 000']).code, 'refused');
+  assert.equal(C([]).code, 'noresult');
+  assert.equal(C(['http 6 000']).code, 'error');
+});
+
+test('port test: container state and port mapping are checked before any request is made', async () => {
+  const mk = (state, bindings) => JSON.stringify({ State: state, HostConfig: { PortBindings: bindings } });
+  const ran = [];
+  const host = (inspectOut, curlOut = 'http 0 200\n') => ({
+    runPriv: async (c, args) => (args[0] === 'inspect' ? { ok: true, stdout: inspectOut, stderr: '' } : { ok: true, stdout: 'boom: crashed\n', stderr: '' }),
+    run: async (c, args, o) => { ran.push(o.stdin); return { ok: true, stdout: curlOut, stderr: '' }; },
+  });
+  const up = { Running: true, Status: 'running', StartedAt: '2026-01-01T00:00:00Z' };
+  const b = { '80/tcp': [{ HostIp: '0.0.0.0', HostPort: '8080' }] };
+  let r = await ops.dockerProbe(host(mk(up, b)), 'web', 8080);
+  assert.equal(r.verdict.code, 'ok'); assert.match(r.advice, /allow inbound TCP port 8080/); assert.equal(r.logs, '');
+  assert.match(ran[0], /P=8080/);
+  ran.length = 0;
+  r = await ops.dockerProbe(host(mk({ Running: false, Status: 'exited', ExitCode: 1 }, b)), 'web', 8080);
+  assert.equal(r.verdict.code, 'notrunning'); assert.match(r.checks[0].detail, /exit code 1/); assert.match(r.logs, /crashed/);
+  r = await ops.dockerProbe(host(mk({ Running: true, Restarting: true, Status: 'restarting' }, b)), 'web', 8080);
+  assert.match(r.verdict.message, /keeps restarting/);
+  r = await ops.dockerProbe(host(mk(up, b)), 'web', 9999);
+  assert.equal(r.verdict.code, 'notpublished'); assert.match(r.checks[1].detail, /8080 → 80\/tcp/);
+  r = await ops.dockerProbe(host(mk(up, {})), 'web', 8080);
+  assert.match(r.checks[1].detail, /no ports/);
+  assert.equal(ran.length, 0, 'no request is made when the container is down or the port is not published');
+  r = await ops.dockerProbe(host(mk(up, b), 'http 52 000\n'), 'web', 8080);
+  assert.equal(r.verdict.code, 'noreply'); assert.ok(r.logs);
+  r = await ops.dockerProbe(host(mk(up, { '80/tcp': [{ HostIp: '127.0.0.1', HostPort: '8080' }] })), 'web', 8080);
+  assert.match(r.advice, /0\.0\.0\.0/);
+  for (const [id, port] of [['--all', 80], ['a b', 80], ['web', 0], ['web', 70000], ['web', 'x;id'], ['web', 1.5]]) await assert.rejects(ops.dockerProbe(host(mk(up, b)), id, port), (e) => e.status === 400, `${id} ${port}`);
+  await assert.rejects(ops.dockerProbe({ runPriv: async () => ({ ok: false, stdout: '', stderr: 'no such' }) }, 'web', 80), (e) => e.status === 404);
+});
+
+test('port test: points at the image\'s declared port when the mapping targets another one', async () => {
+  const IMG = 'sha256:' + 'a'.repeat(64);
+  const mkInsp = (cport) => JSON.stringify({ Image: IMG, State: { Running: true, Status: 'running' }, Config: { ExposedPorts: { '8080/tcp': {}, [`${cport}/tcp`]: {} } }, HostConfig: { PortBindings: { [`${cport}/tcp`]: [{ HostIp: '0.0.0.0', HostPort: '18092' }] } } });
+  const mk = (insp) => ({ runPriv: async (c, a) => ({ ok: true, stdout: a[0] === 'inspect' ? insp : a[0] === 'image' ? '{"8080/tcp":{}}' : '', stderr: '' }), run: async () => ({ ok: true, stdout: 'http 52 000\nhttps 35 000\n', stderr: '' }) });
+  const r = await ops.dockerProbe(mk(mkInsp(9999)), 'web', 18092);
+  assert.equal(r.verdict.code, 'noreply');
+  assert.match(r.advice, /declares port 8080 but this container maps 18092 to 9999\. Try 18092:8080/);
+  assert.equal((await ops.dockerProbe(mk(mkInsp(8080)), 'web', 18092)).advice, '', 'no wrong-port advice when the mapping already matches the declared port');
+  const calls = [];
+  const bad = { runPriv: async (c, a) => { calls.push(a[0]); return { ok: true, stdout: a[0] === 'inspect' ? JSON.stringify({ Image: '--privileged', State: { Running: true }, HostConfig: { PortBindings: { '80/tcp': [{ HostPort: '80' }] } } }) : '', stderr: '' }; }, run: async () => ({ ok: true, stdout: 'http 52 000\n', stderr: '' }) };
+  await ops.dockerProbe(bad, 'web', 80);
+  assert.ok(!calls.includes('image'), 'an image reference that is not a sha256 id is never passed to docker');
+});
