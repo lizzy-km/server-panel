@@ -16,6 +16,7 @@ const { LaravelManager } = require('./lib/laravel');
 const { DatabaseManager } = require('./lib/databases');
 const { BackupManager } = require('./lib/backups');
 const { SecurityManager } = require('./lib/security');
+const { SshConfigManager } = require('./lib/sshconfig');
 const power = require('./lib/power');
 const { summarizeFile } = require('./lib/nginxparse');
 const { readBody } = require('./lib/http');
@@ -47,7 +48,8 @@ function createApp(overrides = {}) {
   const domains = new DomainManager({ store, servers, deploy, config });
   const laravel = new LaravelManager({ store, servers, config });
   const databases = new DatabaseManager({ servers, config });
-  const security = new SecurityManager({ servers, config });
+  const sshconfig = new SshConfigManager({ servers, config });
+  const security = new SecurityManager({ servers, config, ssh: sshconfig });
   const backups = new BackupManager({ store, vault, servers, config, databases, deploy });
   // an app's port changed and a deploy has made the new port live: repoint nginx sites that proxy to it
   deploy.onPortChanged = async (app) => {
@@ -743,6 +745,38 @@ function createApp(overrides = {}) {
     if (String(b.confirm || '') !== name) throw httpError(400, `Type the server name (${name}) to confirm the reboot`);
     const r = await power.reboot(ctx.srv.host);
     note(ctx, 'server_reboot', name);
+    return r;
+  });
+
+  // --- SSH server configuration + authorised keys, admin only ---
+  scoped('GET', '/api/ssh/config', 'admin', async (ctx) => sshconfig.overview(ctx.srv.id));
+  scoped('POST', '/api/ssh/settings', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const r = await sshconfig.applySettings(ctx.srv.id, b);
+    note(ctx, 'ssh_settings', `${Object.keys(b.set || {}).map((k) => `${k}=${b.set[k]}`).join(' ')}${(b.unset || []).length ? ` unset ${(b.unset || []).join(',')}` : ''}`);
+    return r;
+  });
+  scoped('GET', '/api/ssh/file', 'admin', async (ctx) => sshconfig.readFile(ctx.srv.id, q(ctx, 'name')));
+  scoped('PUT', '/api/ssh/file', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req, 256 * 1024);
+    const r = await sshconfig.writeFile(ctx.srv.id, b.name, b.content);
+    note(ctx, 'ssh_file_save', b.name);
+    return r;
+  });
+  scoped('DELETE', '/api/ssh/file', 'admin', async (ctx) => {
+    const r = await sshconfig.deleteFile(ctx.srv.id, q(ctx, 'name'));
+    note(ctx, 'ssh_file_delete', q(ctx, 'name'));
+    return r;
+  });
+  scoped('GET', '/api/ssh/keys', 'admin', async (ctx) => sshconfig.keys(ctx.srv.id));
+  scoped('POST', '/api/ssh/keys', 'admin', async (ctx) => {
+    const r = await sshconfig.addKey(ctx.srv.id, (await readJson(ctx.req)).key);
+    note(ctx, 'ssh_key_add', r.fingerprint);
+    return r;
+  });
+  scoped('DELETE', '/api/ssh/keys', 'admin', async (ctx) => {
+    const r = await sshconfig.removeKey(ctx.srv.id, q(ctx, 'fingerprint'));
+    note(ctx, 'ssh_key_remove', q(ctx, 'fingerprint'));
     return r;
   });
 

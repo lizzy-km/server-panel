@@ -252,6 +252,7 @@ const NAV = [
   { id: 'databases', label: 'Databases', icon: '▥', admin: true, page: () => pageDatabases() },
   { id: 'backups', label: 'Backups', icon: '⛁', admin: true, page: () => pageBackups() },
   { id: 'security', label: 'Security', icon: '🛡', admin: true, page: () => pageSecurity() },
+  { id: 'ssh', label: 'SSH', icon: '⌨', admin: true, page: () => pageSshConfig() },
   { id: 'docker', label: 'Docker', icon: '▣', page: () => pageDocker() },
   { id: 'network', label: 'Network', icon: '⇄', page: () => pageNetwork() },
   { sep: true, admin: true },

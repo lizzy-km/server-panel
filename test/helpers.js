@@ -98,7 +98,7 @@ async function makeTarget() {
   const overrides = {
     appsBaseDir: dirs.apps, unitDir: dirs.units, nginxConfDir: dirs.conf, nginxLogDir: dirs.logs, nginxConf,
     letsencryptDir: dirs.le, acmeRoot: dirs.acme, allowLocalRepos: true, phpSocket: `unix:${dir}/php-fpm.sock`, phpSocketAuto: false, phpFpmPool: path.join(dir, 'www.conf'),
-    exportDir: path.join(dir, 'exports'), sshdDropinDir: path.join(state, 'sshd.d'), fail2banJailDir: path.join(state, 'jail.d'), dnfAutomaticConf: path.join(state, 'automatic.conf'), sshRollbackSeconds: 3, backupRoot: path.join(dir, 'backups'), backupScriptDir: path.join(dir, 'backup-scripts'),
+    exportDir: path.join(dir, 'exports'), sshdMainFile: path.join(state, 'sshd_config'), sshdDropinDir: path.join(state, 'sshd.d'), fail2banJailDir: path.join(state, 'jail.d'), dnfAutomaticConf: path.join(state, 'automatic.conf'), sshRollbackSeconds: 3, backupRoot: path.join(dir, 'backups'), backupScriptDir: path.join(dir, 'backup-scripts'),
   };
   return { dir, dirs, state, key, sshd, overrides, stop() { sshd.stop(); try { for (const f of fs.readdirSync(state)) if (f.endsWith('.pid')) { try { process.kill(Number(fs.readFileSync(path.join(state, f), 'utf8')), 'SIGKILL'); } catch { /* gone */ } } } catch { /* ignore */ } fs.rmSync(dir, { recursive: true, force: true }); } };
 }
