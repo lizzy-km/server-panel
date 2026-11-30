@@ -469,3 +469,13 @@ test('apps can be created for every framework without commands; viewers see the 
   assert.equal(list.status, 200);
   assert.ok(list.json.apps.every((a) => a.mode && a.framework));
 });
+
+test('docker: installable from the panel, script is valid bash and installs/enables the engine', () => {
+  const D = require('../server/lib/deploy');
+  assert.ok((D.DeployManager || D).INSTALLABLE.includes('docker'));
+  const script = S.installScript(['docker'], { useSudo: true, acmeRoot: '/var/www/letsencrypt', unitDir: '/etc/systemd/system' });
+  const dir = tmp('docker-');
+  fs.writeFileSync(path.join(dir, 'd.sh'), script);
+  assert.equal(spawnSync('bash', ['-n', path.join(dir, 'd.sh')]).status, 0);
+  for (const needle of ['dnf -y install docker', 'systemctl enable --now docker', 'usermod -aG docker']) assert.ok(script.includes(needle), needle);
+});

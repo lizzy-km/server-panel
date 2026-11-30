@@ -51,7 +51,7 @@ const jsonLines = (text) => text.trim().split('\n').filter(Boolean).map((l) => {
 
 async function dockerOverview(host) {
   const ps = await host.runPriv('docker', ['ps', '-a', '--format', '{{json .}}'], { timeout: 20000 });
-  if (ps.missing || /command not found|not found/i.test(ps.stderr)) return { available: false, error: 'Docker is not installed on this server', containers: [], images: [] };
+  if (ps.missing || /command not found|not found/i.test(ps.stderr)) return { available: false, error: 'Docker is not installed on this server', notInstalled: true, containers: [], images: [] };
   if (!ps.ok) return { available: false, error: ps.stderr.trim() || 'Docker daemon not reachable', containers: [], images: [] };
   const [stats, images] = await Promise.all([
     host.runPriv('docker', ['stats', '--no-stream', '--format', '{{json .}}'], { timeout: 20000 }),
