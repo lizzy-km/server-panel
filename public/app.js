@@ -168,10 +168,12 @@ function sortable(rows, key, dir) {
 }
 
 // Reusable sortable/filterable table
-function dataTable({ columns, rows, sort, rowActions, filterText, empty = 'Nothing to show' }) {
+/** columns: {key,label,num,wrap,render,phone}. `phone`: 'title' = the card heading on narrow screens (default: the first column), 'hide' = not shown there.
+    limit: show only the first N rows (not while filtering) with a "Show all" button. */
+function dataTable({ columns, rows, sort, rowActions, filterText, empty = 'Nothing to show', limit, onShowAll }) {
   const keyOf = (c) => c.key;
   const head = h('tr', {}, columns.map((c) => h('th', {
-    class: (c.num ? 'num ' : '') + (c.sortable === false || !sort ? '' : 'sortable'),
+    class: (c.num ? 'num ' : '') + (c.sortable === false || !sort ? '' : 'sortable') + (c.phone === 'hide' ? ' st-hide' : ''),
     onclick: c.sortable === false || !sort ? null : () => sort.onSort(keyOf(c)),
   }, c.label, sort && sort.key === keyOf(c) ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : '')), rowActions ? h('th', {}) : null);
   const needle = (filterText || '').toLowerCase();
@@ -179,19 +181,26 @@ function dataTable({ columns, rows, sort, rowActions, filterText, empty = 'Nothi
   if (needle) data = data.filter((r) => columns.some((c) => String(r[c.key] ?? '').toLowerCase().includes(needle)));
   if (sort) data = sortable(data, sort.key, sort.dir);
   if (!data.length) return h('div', { class: 'empty' }, empty);
+  const total = data.length;
+  const limited = !!limit && !needle && total > limit;
+  if (limited) data = data.slice(0, limit);
+  const titleCol = columns.find((c) => c.phone === 'title') || columns[0];
+  const cls = (c) => (c.num ? 'num ' : '') + (c.wrap ? 'wrap ' : '') + (c === titleCol ? 'st-title ' : '') + (c.phone === 'hide' ? 'st-hide' : '');
   // `stack`: on narrow screens every row becomes a small card (first column = title, other cells labelled) instead of scrolling sideways
-  return h('div', { class: 'tablewrap' }, h('table', { class: 'stack' },
+  const tbl = h('div', { class: 'tablewrap' }, h('table', { class: 'stack' },
     h('thead', {}, head),
     h('tbody', {}, data.map((r) => h('tr', {},
-      columns.map((c) => h('td', { class: (c.num ? 'num ' : '') + (c.wrap ? 'wrap' : ''), 'data-label': c.label }, c.render ? c.render(r) : r[c.key])),
+      columns.map((c) => h('td', { class: cls(c), 'data-label': c.label }, c.render ? c.render(r) : r[c.key])),
       rowActions ? h('td', { class: 'num cell-actions' }, rowActions(r)) : null)))));
+  if (!limited) return tbl;
+  return h('div', {}, tbl, h('div', { class: 'muted', style: { padding: '10px 4px 0', fontSize: '12.5px' } }, `Showing the first ${limit} of ${total}. `, h('button', { class: 'sm', onclick: onShowAll }, `Show all ${total}`)));
 }
 
 // ---------------------------------------------------------------- shared list pieces
 /** "⋯" menu for the less common actions of a row or card. The list uses fixed coordinates so scrolling table containers cannot clip it. */
-function actionMenu(items, label = 'More actions') {
+function actionMenu(items, label = 'More actions', text = '⋯') {
   const list = h('div', { class: 'menu-list', role: 'menu' });
-  const d = h('details', { class: 'menu' }, h('summary', { class: 'btn sm', 'aria-label': label, title: label }, '⋯'), list);
+  const d = h('details', { class: 'menu' }, h('summary', { class: 'btn' + (text === '⋯' ? ' sm' : ''), 'aria-label': label, title: label }, text), list);
   for (const it of items.filter(Boolean)) {
     list.append(h('button', { class: 'menu-item' + (it.cls ? ' ' + it.cls : ''), role: 'menuitem', cmd: it.cmd, onclick: (e) => { d.open = false; it.onclick(e); } }, it.label));
   }
@@ -570,7 +579,7 @@ function pageDashboard() {
       h('div', { class: 'card' }, h('h2', {}, 'CPU usage'), cpuChart.el),
       h('div', { class: 'card' }, h('h2', {}, 'Memory usage'), memChart.el),
       h('div', { class: 'card' }, h('h2', {}, 'Network throughput', h('span', { class: 'legend' }, h('span', {}, h('i', { style: { background: '#2563eb' } }), 'Download'), h('span', {}, h('i', { style: { background: '#f59e0b' } }), 'Upload'))), netChart.el),
-      h('div', { class: 'card' }, h('h2', {}, 'CPU cores'), cores)),
+      h('div', { class: 'card', style: { gridColumn: '1 / -1' } }, h('h2', {}, 'CPU cores'), cores)),
     h('div', { class: 'grid g2', style: { marginTop: '14px' } },
       h('div', { class: 'card' }, h('h2', {}, 'Disks'), disksBox),
       h('div', { class: 'card' }, h('h2', {}, 'System'), infoBox)));
@@ -637,19 +646,24 @@ function pageProcesses() {
   const search = h('input', { placeholder: 'Filter by name, user, PID, command…', class: 'grow', oninput: () => draw() });
   let rows = [];
   let paused = false;
+  let showAll = false;
+  const expanded = new Set(); // PIDs whose full command line is shown (kept across the automatic refresh)
   const pause = h('button', { cmd: 'panel: stops/starts the automatic refresh of this list', onclick: () => { paused = !paused; pause.textContent = paused ? 'Resume' : 'Pause'; } }, 'Pause');
   const columns = [
-    { key: 'pid', label: 'PID', num: true }, { key: 'user', label: 'User' },
+    { key: 'pid', label: 'PID', num: true, phone: 'hide' }, { key: 'user', label: 'User', phone: 'hide' },
     { key: 'cpu', label: 'CPU %', num: true }, { key: 'mem', label: 'MEM %', num: true },
-    { key: 'rss', label: 'RSS', num: true, render: (r) => fmt.bytes(r.rss) },
-    { key: 'state', label: 'State' }, { key: 'elapsed', label: 'Elapsed' }, { key: 'command', label: 'Command', wrap: true },
+    { key: 'rss', label: 'RSS', num: true, render: (r) => fmt.bytes(r.rss), phone: 'hide' },
+    { key: 'state', label: 'State', phone: 'hide' }, { key: 'elapsed', label: 'Elapsed', phone: 'hide' },
+    // the program name, then its full command line on one clamped line (click to read all of it)
+    { key: 'command', label: 'Command', phone: 'title', render: (r) => h('div', { class: 'proc' }, h('b', {}, r.name),
+      h('span', { class: 'clamp mono' + (expanded.has(r.pid) ? ' open' : ''), title: r.command, onclick: (e) => { const on = !expanded.has(r.pid); if (on) expanded.add(r.pid); else expanded.delete(r.pid); e.currentTarget.classList.toggle('open', on); } }, r.command)) },
   ];
   function draw() {
     holder.replaceChildren(dataTable({
-      columns, rows, sort, filterText: search.value, empty: 'No matching processes',
+      columns, rows, sort, filterText: search.value, empty: 'No matching processes', limit: showAll ? 0 : (matchMedia('(max-width: 640px)').matches ? 25 : 60), onShowAll: () => { showAll = true; draw(); },
       rowActions: isAdmin ? (r) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
         h('button', { class: 'sm', cmd: `kill -s TERM ${r.pid}   # asks the process to exit cleanly`, onclick: () => signal(r, 'SIGTERM') }, 'Stop'),
-        h('button', { class: 'sm danger', cmd: `kill -s KILL ${r.pid}   # ends it immediately`, onclick: () => signal(r, 'SIGKILL') }, 'Kill')) : null,
+        actionMenu([{ label: 'Kill (SIGKILL)…', cls: 'danger', cmd: `kill -s KILL ${r.pid}   # ends it immediately`, onclick: () => signal(r, 'SIGKILL') }])) : null,
     }));
   }
   async function signal(r, sig) {
@@ -1438,17 +1452,19 @@ function pageFiles() {
       listBox.replaceChildren(dataTable({
         columns: [
           { key: 'name', label: 'Name', render: (e) => e.type === 'dir'
-            ? h('a', { href: '#', onclick: (ev) => { ev.preventDefault(); go(join(cwd, e.name)); } }, '📁 ' + e.name)
-            : h('a', { href: '#', onclick: (ev) => { ev.preventDefault(e.type === 'file' ? edit(join(cwd, e.name)) : go(join(cwd, e.name)).catch(() => {})); } }, (e.type === 'link' ? '🔗 ' : '📄 ') + e.name) },
+            ? h('a', { class: 'fname', href: '#', onclick: (ev) => { ev.preventDefault(); go(join(cwd, e.name)); } }, icon('files', 16), e.name)
+            : h('a', { class: 'fname', href: '#', onclick: (ev) => { ev.preventDefault(e.type === 'file' ? edit(join(cwd, e.name)) : go(join(cwd, e.name)).catch(() => {})); } }, icon(e.type === 'link' ? 'domains' : 'logs', 16), e.name) },
           { key: 'size', label: 'Size', num: true, render: (e) => (e.type === 'dir' ? '–' : fmt.bytes(e.size)) },
-          { key: 'mode', label: 'Mode' }, { key: 'mtime', label: 'Modified', render: (e) => fmt.date(e.mtime) },
+          { key: 'mode', label: 'Mode', phone: 'hide' }, { key: 'mtime', label: 'Modified', render: (e) => fmt.date(e.mtime) },
         ],
         rows: r.entries, sort: { key: 'name', dir: 'asc', onSort() {} }, empty: 'This folder is empty',
         rowActions: (e) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
           e.type === 'file' ? h('a', { class: 'btn sm', style: { textDecoration: 'none', fontSize: '12px', padding: '3px 9px' }, href: withServer('/api/files/download?path=' + encodeURIComponent(join(cwd, e.name))) }, 'Download') : null,
-          h('button', { class: 'sm', cmd: `SFTP rename ${e.name}   # no shell command`, onclick: () => rename(e) }, 'Rename'),
-          h('button', { class: 'sm', cmd: `SFTP chmod <mode> ${e.name}   # same as: chmod <mode> ${e.name}`, onclick: () => chmod(e) }, 'chmod'),
-          h('button', { class: 'sm danger', cmd: `SFTP ${e.type === 'dir' ? 'rmdir / delete' : 'remove'} ${e.name}   # same as: rm ${e.type === 'dir' ? '-r ' : ''}${e.name}`, onclick: () => del(e) }, 'Delete')),
+          actionMenu([
+            { label: 'Rename…', cmd: `SFTP rename ${e.name}   # no shell command`, onclick: () => rename(e) },
+            { label: 'Permissions (chmod)…', cmd: `SFTP chmod <mode> ${e.name}   # same as: chmod <mode> ${e.name}`, onclick: () => chmod(e) },
+            { label: e.type === 'dir' ? 'Delete folder…' : 'Delete…', cls: 'danger', cmd: `SFTP ${e.type === 'dir' ? 'rmdir / delete' : 'remove'} ${e.name}   # same as: rm ${e.type === 'dir' ? '-r ' : ''}${e.name}`, onclick: () => del(e) },
+          ])),
       }));
     } catch (e) { fail(e); if (cwd !== '/') { cwd = '/'; go('/'); } }
   }
@@ -1505,7 +1521,7 @@ function pageFiles() {
   root.append(pageHeader('Files', `Browse and edit files on ${(currentServer() || {}).name || ''} (root: ${(currentServer() || {}).fileRoot || '/'})`),
     h('div', { class: 'toolbar' }, crumbs, h('span', { class: 'grow' }),
       h('button', { cmd: 'SFTP list parent folder   # same as: ls -la ..', onclick: () => go(parent(cwd)) }, '↑ Up'), h('button', { cmd: 'SFTP list this folder   # same as: ls -la', onclick: () => go(cwd) }, 'Refresh'),
-      h('button', { cmd: 'SFTP create empty file   # same as: touch <name>', onclick: () => newItem('file') }, 'New file'), h('button', { cmd: 'SFTP mkdir   # same as: mkdir <name>', onclick: () => newItem('dir') }, 'New folder'),
+      actionMenu([{ label: 'New file…', cmd: 'SFTP create empty file   # same as: touch <name>', onclick: () => newItem('file') }, { label: 'New folder…', cmd: 'SFTP mkdir   # same as: mkdir <name>', onclick: () => newItem('dir') }], 'Create', 'New ▾'),
       h('button', { class: 'primary', cmd: 'SFTP upload   # writes the chosen file into this folder', onclick: () => picker.click() }, 'Upload'), picker),
     drop, listBox);
   go(cwd);

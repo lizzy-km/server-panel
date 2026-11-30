@@ -108,7 +108,7 @@ function pageMysqlWorkspace(id) {
   function drawHead(conn) {
     head.replaceChildren(h('div', { class: 'muted', style: { marginBottom: '6px' } }, h('a', { href: '#/mysql' }, '← All connections')),
       pageHeader(conn ? conn.name : 'MySQL', conn ? `${conn.user}@${conn.host}:${conn.port}${conn.via ? ' (through SSH)' : ''}` : ''),
-      h('div', { class: 'tabs', style: { marginBottom: '12px' } }, tabs.map(([t, l]) => h('button', { class: t === MY.tab ? 'primary' : '', onclick: () => go(t) }, l))));
+      h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([t, l]) => h('button', { role: 'tab', class: t === MY.tab ? 'active' : '', onclick: () => go(t) }, l))));
   }
   async function draw() {
     drawHead(MY.conn);
