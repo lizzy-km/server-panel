@@ -15,6 +15,7 @@ and a terminal for that machine. Add as many servers as you like and switch betw
 | **Services** | systemd units: state, enable/disable, start/stop/restart, `systemctl status` |
 | **Updates** | `dnf` updates with security advisories (ALAS), reboot-required notice; update one package / security-only / all |
 | **Docker** | Containers (state, CPU, memory, ports) and images; start/stop/restart/remove, logs. **Create container** form (image, name, ports, env, volumes, command, restart policy, start now or just create), **Create image** (pull from a registry, build from a pasted Dockerfile, or build from an https Git repository, with a live log), Run/Remove on each image, and an **Install Docker** button when the server has none |
+| **Compose** | Docker Compose projects: panel-managed projects live in `/srv/compose/<name>/` (`PANEL_COMPOSE_DIR`) as `compose.yaml` + `.env` (mode 0600). **New project** from a template (Nginx, PostgreSQL + Adminer, WordPress + MariaDB) or blank; the editor validates with `docker compose config` and keeps the old files if the new ones are rejected. Up / Recreate / Pull / Build / Restart / Stop / Start / Down / Delete (typed confirmation, removes volumes) with a live log, per-service state, Logs and Restart. Compose projects already running on the server are listed too and can be stopped, started, restarted or taken down. **Install Docker Compose** button (distribution package, else the official release with checksum verification) |
 | **Network** | Interfaces and listening sockets with owning process |
 | **Files** | Browse, edit (Ctrl+S), upload (drag & drop), download, rename, chmod, delete over SFTP, confined to a root folder |
 | **Logs** | journald (by unit/priority) and `/var/log` files, text filter, follow mode |
@@ -231,7 +232,7 @@ From inside a container, reach servers by their normal IP/hostname; use `host.do
 | `PANEL_MAX_UPLOAD_MB` | `200` | Upload limit |
 | `PANEL_SAMPLE_MS` / `PANEL_HISTORY` | `3000` / `200` | Metrics interval / points kept (sampling only runs while someone is viewing a server) |
 
-Paths on the managed servers can be changed with `PANEL_APPS_DIR` (`/srv/apps`), `PANEL_UNIT_DIR`, `PANEL_NGINX_CONF_DIR`, `PANEL_NGINX_LOG_DIR`, `PANEL_NGINX_CONF`, `PANEL_LETSENCRYPT_DIR`, `PANEL_ACME_ROOT` (mainly for tests).
+Paths on the managed servers can be changed with `PANEL_APPS_DIR` (`/srv/apps`), `PANEL_UNIT_DIR`, `PANEL_NGINX_CONF_DIR`, `PANEL_NGINX_LOG_DIR`, `PANEL_NGINX_CONF`, `PANEL_LETSENCRYPT_DIR`, `PANEL_ACME_ROOT` (mainly for tests); `PANEL_COMPOSE_DIR` (`/srv/compose`) is where the Compose page keeps its projects.
 `PANEL_ALLOW_LOCAL_REPOS=true` permits `file://` repositories (tests only; leave off).
 
 ## Security model — read this before exposing it

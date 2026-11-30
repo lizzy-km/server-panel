@@ -196,8 +196,10 @@ const CHEATS = [
     ['docker stats --no-stream', 'CPU and memory per container', 'p:docker'],
     ['docker system df', 'How much disk Docker uses'],
     ['docker system prune -a', 'Delete unused images, containers and networks', 'd'],
-    ['docker compose up -d; docker compose down', 'Start / stop a compose project'],
-    ['docker compose pull && docker compose up -d', 'Update a compose project'],
+    ['docker compose up -d; docker compose down', 'Start / stop a compose project', 'p:compose'],
+    ['docker compose pull && docker compose up -d', 'Update a compose project', 'p:compose'],
+    ['docker compose ls -a', 'All compose projects on this server', 'p:compose'],
+    ['docker compose logs --tail 200 -f <service>', 'Follow one service of a compose project', 'p:compose'],
   ] },
   { id: 'git', title: 'Git', icon: '⎇', items: [
     ['git clone --depth 1 --branch main <repo-url>', 'Clone only the latest commit (fast; what deploys do)', 'p:deploy'],
