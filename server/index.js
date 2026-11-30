@@ -809,7 +809,7 @@ function createApp(overrides = {}) {
         return sendJson(res, h.status, h.body);
       }
       const r = routes.find((x) => x.method === req.method && x.p === url.pathname);
-      if (!r) throw httpError(routes.some((x) => x.p === url.pathname) ? 405 : 404, 'Not found');
+      if (!r) throw httpError(routes.some((x) => x.p === url.pathname) ? 405 : 404, 'No such API endpoint');
 
       // CSRF: state-changing requests must be same-origin and carry our header.
       if (req.method !== 'GET') {

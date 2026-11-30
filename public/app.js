@@ -84,6 +84,8 @@ async function api(path, { method = 'GET', body, raw } = {}) {
   let data = null;
   try { data = await res.json(); } catch { /* non-JSON */ }
   if (res.status === 401 && state.user && !path.startsWith('/api/login')) { state.user = null; render(); }
+  if (res.status === 404 && data && data.error === 'No such API endpoint') throw new Error('This page is newer than the panel program running on your computer or server. Close the panel completely and start it again (Start Server Panel.bat), then reload this page with Ctrl+F5.');
+  if (res.status === 404 && data && data.error === 'Not found' && /^\/api\/(sites\/(diagnose|fix-fpm-socket|inspect-folder)|security|backups|db\/|cheat)/.test(path)) throw new Error('The panel program is older than this page. Close the panel completely and start it again (Start Server Panel.bat), then reload this page with Ctrl+F5.');
   if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
   return data;
 }
@@ -1067,6 +1069,7 @@ function pageAudit() {
   try {
     const s = await api('/api/session');
     state.user = s.user; state.setupRequired = s.setupRequired; state.features = s.features; state.version = s.version;
+    if (s.user && !s.version) toast('The panel program is old (it does not report a version). Close it and start it again so the new features work.', true);
     if (s.user) await loadServers();
   } catch (e) { toast(e.message, true); }
   window.addEventListener('hashchange', render);
