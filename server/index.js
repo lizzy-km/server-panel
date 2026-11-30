@@ -307,6 +307,22 @@ function createApp(overrides = {}) {
     return { id };
   });
 
+  scoped('GET', '/api/docker/volumes', 'user', async (ctx) => ops.dockerVolumes(ctx.srv.host));
+  scoped('GET', '/api/docker/networks', 'user', async (ctx) => ops.dockerNetworks(ctx.srv.host));
+  scoped('GET', '/api/docker/inspect', 'admin', async (ctx) => ops.dockerInspect(ctx.srv.host, q(ctx, 'kind'), q(ctx, 'name')));
+  scoped('POST', '/api/docker/volume', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const r = await ops.dockerVolumeAction(ctx.srv.host, b);
+    note(ctx, 'docker_volume_' + b.action, b.name || '');
+    return r;
+  });
+  scoped('POST', '/api/docker/network', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const r = await ops.dockerNetworkAction(ctx.srv.host, b);
+    note(ctx, 'docker_network_' + b.action, b.name || '');
+    return r;
+  });
+
   // --- docker compose projects ---
   scoped('GET', '/api/compose', 'user', async (ctx) => compose.list(ctx.srv.host));
   scoped('GET', '/api/compose/ps', 'user', async (ctx) => compose.ps(ctx.srv.host, q(ctx, 'name')));

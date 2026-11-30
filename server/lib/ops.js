@@ -149,6 +149,103 @@ function dockerImageScript({ useSudo }, spec) {
   return `${head}printf %s ${shq(b64)} | base64 -d | ${sudo}docker build --progress=plain -t ${shq(tag)} -\necho "Done."\n`;
 }
 
+// ---- volumes and networks ----
+const CIDR_RE = /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/;
+const BUILTIN_NETWORKS = ['bridge', 'host', 'none'];
+const composeProject = (labels) => { const m = /(?:^|,)com\.docker\.compose\.project=([^,]*)/.exec(labels || ''); return m ? m[1] : ''; };
+const dockerFail = (r) => httpError(400, (r.stderr || 'docker failed').trim().slice(-800));
+
+async function dockerVolumes(host) {
+  const [ls, dangling] = await Promise.all([
+    host.runPriv('docker', ['volume', 'ls', '--format', '{{json .}}'], { timeout: 20000 }),
+    host.runPriv('docker', ['volume', 'ls', '-f', 'dangling=true', '--format', '{{.Name}}'], { timeout: 20000 }),
+  ]);
+  if (!ls.ok) throw dockerFail(ls);
+  const unused = new Set(dangling.stdout.split('\n').map((x) => x.trim()).filter(Boolean));
+  return { volumes: jsonLines(ls.stdout).map((v) => ({ name: v.Name, driver: v.Driver, scope: v.Scope, project: composeProject(v.Labels), unused: unused.has(v.Name) })) };
+}
+
+async function dockerNetworks(host) {
+  const ls = await host.runPriv('docker', ['network', 'ls', '--no-trunc', '--format', '{{json .}}'], { timeout: 20000 });
+  if (!ls.ok) throw dockerFail(ls);
+  const rows = jsonLines(ls.stdout);
+  const detail = {};
+  if (rows.length) {
+    const ins = await host.runPriv('docker', ['network', 'inspect', '--format', '{{json .}}', ...rows.map((n) => n.ID)], { timeout: 30000 });
+    for (const d of jsonLines(ins.stdout)) detail[d.Id] = d;
+  }
+  return {
+    networks: rows.map((n) => {
+      const d = detail[n.ID] || {};
+      const cfg = (d.IPAM && d.IPAM.Config) || [];
+      return { id: n.ID.slice(0, 12), name: n.Name, driver: n.Driver, scope: n.Scope, internal: n.Internal === 'true' || d.Internal === true,
+        subnet: cfg.map((c) => c.Subnet).filter(Boolean).join(', '), containers: Object.keys(d.Containers || {}).length, project: composeProject(n.Labels), builtin: BUILTIN_NETWORKS.includes(n.Name) };
+    }),
+  };
+}
+
+async function dockerInspect(host, kind, name) {
+  if (!['volume', 'network'].includes(kind)) throw httpError(400, 'Invalid kind');
+  if (!DOCKER_ID_RE.test(name)) throw httpError(400, 'Invalid name');
+  const r = await host.runPriv('docker', [kind, 'inspect', name], { timeout: 20000 });
+  if (!r.ok) throw dockerFail(r);
+  return { output: r.stdout.slice(0, 200_000) };
+}
+
+async function dockerVolumeAction(host, spec) {
+  const action = String(spec.action || '');
+  if (action === 'prune') {
+    const r = await host.runPriv('docker', ['volume', 'prune', '-f'], { timeout: 120000 });
+    if (!r.ok) throw dockerFail(r);
+    return { ok: true, output: r.stdout.trim() };
+  }
+  const name = String(spec.name || '').trim();
+  if (!DOCKER_ID_RE.test(name)) throw httpError(400, 'Invalid volume name (letters, digits, _ . -)');
+  if (action === 'create') {
+    const r = await host.runPriv('docker', ['volume', 'create', name], { timeout: 30000 });
+    if (!r.ok) throw dockerFail(r);
+    return { ok: true };
+  }
+  if (action === 'rm') {
+    const r = await host.runPriv('docker', ['volume', 'rm', name], { timeout: 60000 });
+    if (!r.ok) throw dockerFail(r);
+    return { ok: true };
+  }
+  throw httpError(400, 'Invalid action');
+}
+
+async function dockerNetworkAction(host, spec) {
+  const action = String(spec.action || '');
+  if (action === 'prune') {
+    const r = await host.runPriv('docker', ['network', 'prune', '-f'], { timeout: 120000 });
+    if (!r.ok) throw dockerFail(r);
+    return { ok: true, output: r.stdout.trim() };
+  }
+  const name = String(spec.name || '').trim();
+  if (!DOCKER_ID_RE.test(name)) throw httpError(400, 'Invalid network name (letters, digits, _ . -)');
+  if (action === 'create') {
+    const args = ['network', 'create', '--driver', 'bridge'];
+    const subnet = String(spec.subnet || '').trim();
+    if (subnet) {
+      const ok = CIDR_RE.test(subnet) && subnet.split('/')[0].split('.').every((o) => Number(o) <= 255) && Number(subnet.split('/')[1]) <= 30;
+      if (!ok) throw httpError(400, 'Invalid subnet (example: 172.28.0.0/16)');
+      args.push('--subnet', subnet);
+    }
+    if (spec.internal === true) args.push('--internal');
+    args.push(name);
+    const r = await host.runPriv('docker', args, { timeout: 30000 });
+    if (!r.ok) throw dockerFail(r);
+    return { ok: true };
+  }
+  if (action === 'rm') {
+    if (BUILTIN_NETWORKS.includes(name)) throw httpError(400, 'The built-in networks cannot be removed');
+    const r = await host.runPriv('docker', ['network', 'rm', name], { timeout: 60000 });
+    if (!r.ok) throw dockerFail(r);
+    return { ok: true };
+  }
+  throw httpError(400, 'Invalid action');
+}
+
 // ======================= Files =======================
 
 class FileManager {
@@ -362,7 +459,7 @@ async function writeCrontab(host, content) {
 
 module.exports = {
   listServices, serviceAction, serviceStatus, parseUnits, UNIT_RE,
-  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript,
+  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerNetworks, dockerInspect, dockerVolumeAction, dockerNetworkAction,
   FileManager, LogReader, filterLines,
   readCrontab, writeCrontab, validateCrontab,
 };

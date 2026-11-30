@@ -51,3 +51,19 @@ test('docker run / rmi go through the host as plain arguments', async () => {
   assert.deepEqual(calls[1], ['docker', ['rmi', 'alpine:3.20']]);
   await assert.rejects(ops.dockerRemoveImage(host, '--force'), (e) => e.status === 400);
 });
+
+test('docker volumes / networks: names and subnets are validated, built-ins are protected', async () => {
+  const calls = [];
+  const host = { runPriv: async (cmd, args) => { calls.push(args); return { ok: true, stdout: '', stderr: '' }; } };
+  for (const spec of [{ action: 'create', name: '--driver=x' }, { action: 'rm', name: 'a b' }, { action: 'nope', name: 'a' }]) {
+    await assert.rejects(ops.dockerVolumeAction(host, spec), (e) => e.status === 400, JSON.stringify(spec));
+  }
+  for (const spec of [{ action: 'create', name: 'n', subnet: '10.0.0.0/8;id' }, { action: 'create', name: 'n', subnet: '300.1.1.0/24' }, { action: 'create', name: 'n', subnet: '10.0.0.0/31' }, { action: 'rm', name: 'bridge' }, { action: 'rm', name: 'host' }, { action: 'create', name: '-x' }]) {
+    await assert.rejects(ops.dockerNetworkAction(host, spec), (e) => e.status === 400, JSON.stringify(spec));
+  }
+  assert.equal(calls.length, 0, 'nothing reached docker');
+  await ops.dockerNetworkAction(host, { action: 'create', name: 'backend', subnet: '172.28.0.0/16', internal: true });
+  assert.deepEqual(calls[0], ['network', 'create', '--driver', 'bridge', '--subnet', '172.28.0.0/16', '--internal', 'backend']);
+  await assert.rejects(ops.dockerInspect(host, 'container', 'x'), (e) => e.status === 400);
+  await assert.rejects(ops.dockerInspect(host, 'volume', '--format'), (e) => e.status === 400);
+});
