@@ -654,6 +654,48 @@ function pagePackages() {
     banner, h('div', { class: 'toolbar' }, search), box);
 }
 
+// ---------------------------------------------------------------- links to published container ports
+/** The address links open on: what the panel uses to reach the server, unless you set a public one for it. */
+function linkHost() {
+  const sv = currentServer();
+  if (!sv) return '';
+  try { const v = localStorage.getItem(`panel-linkhost-${sv.id}`); if (v) return v; } catch { /* ignore */ }
+  return sv.kind === 'local' ? location.hostname : sv.host;
+}
+/** Clickable URLs for the ports a container publishes (127.0.0.1 binds are shown as local only). */
+function portCell(text) {
+  const { published, other } = parsePublishedPorts(text);
+  const host = linkHost();
+  const nodes = published.map((p) => {
+    const label = `${p.hostPort}${p.hostPortEnd ? '-' + p.hostPortEnd : ''} → ${p.containerPort}`;
+    if (p.local) return h('span', { class: 'muted', title: 'Bound to 127.0.0.1: only reachable from the server itself. Use an SSH tunnel, or publish it as hostPort:containerPort.' }, `${label} (local only)`);
+    const url = portUrl(p, host);
+    return url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: `Open ${url}\nThe port must be open in the server's firewall / security group.` }, `${host}:${p.hostPort}`, p.hostPortEnd ? `-${p.hostPortEnd}` : '', h('span', { class: 'muted' }, ` → ${p.containerPort}`)) : h('span', {}, label);
+  });
+  const rest = other.map((o) => h('span', { class: 'muted', title: 'Not published to the server' }, o));
+  const all = [...nodes, ...rest];
+  return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '2px', whiteSpace: 'nowrap', wordBreak: 'normal' } }, all.length ? all : '');
+}
+/** "Links open on <address> · change": for servers whose panel address is private or differs from the public one. */
+function linkHostLine(onChange) {
+  const sv = currentServer();
+  if (!sv) return null;
+  return h('div', { class: 'muted', style: { fontSize: '12px', margin: '0 0 8px' } }, 'Port links open on ', h('b', {}, linkHost() || '?'), ' · ',
+    h('a', { href: '#', onclick: async (e) => {
+      e.preventDefault();
+      const v = await promptDialog('Address for port links', `Public address of ${sv.name} (a DNS name or IP). Leave empty to use ${sv.kind === 'local' ? location.hostname : sv.host}.`, linkHost());
+      if (v === null || v === undefined) return;
+      try { if (v.trim()) localStorage.setItem(`panel-linkhost-${sv.id}`, v.trim()); else localStorage.removeItem(`panel-linkhost-${sv.id}`); } catch { /* ignore */ }
+      onChange();
+    } }, 'change'));
+}
+/** URLs a "hostPort:containerPort" list (create-container form) will be reachable on, for the confirmation message. */
+function urlsForPortLines(text) {
+  const host = linkHost();
+  const synth = String(text || '').split('\n').map((l) => l.trim()).map((l) => /^(?:(\d+\.\d+\.\d+\.\d+):)?(\d+):(\d+)(?:\/(tcp|udp))?$/.exec(l)).filter(Boolean).map((m) => `${m[1] || '0.0.0.0'}:${m[2]}->${m[3]}/${m[4] || 'tcp'}`).join(', ');
+  return parsePublishedPorts(synth).published.filter((p) => !p.local).map((p) => portUrl(p, host)).filter(Boolean);
+}
+
 // ---------------------------------------------------------------- docker
 function pageDocker() {
   const isAdmin = state.user.role === 'admin';
@@ -692,7 +734,7 @@ function pageDocker() {
       { label: 'Create', cls: 'primary', cmd: 'docker run -d --name <name> --restart <policy> -p … -e … -v … <image>', onclick: async (close) => {
         try {
           const r = await api('/api/docker/run', { method: 'POST', body: { image: f.image.value, name: f.name.value, ports: f.ports.value, env: f.env.value, volumes: f.volumes.value, command: f.command.value, memory: f.memory.value, cpus: f.cpus.value, restart: f.restart.value, start: f.start.checked } });
-          close(); toast(`Container ${r.id} ${f.start.checked ? 'started' : 'created'}`); load();
+          close(); const urls = f.start.checked ? urlsForPortLines(f.ports.value) : []; toast(`Container ${r.id} ${f.start.checked ? 'started' : 'created'}${urls.length ? ' — open ' + urls.join('  ') : ''}`); load();
         } catch (e) { fail(e); }
       } },
     ] });
@@ -946,20 +988,21 @@ function pageDocker() {
           } }, 'Install Docker')) : null));
       iBox.replaceChildren(); vBox.replaceChildren(); nBox.replaceChildren(); rBox.replaceChildren(); dBox.replaceChildren(); return;
     }
-    cBox.replaceChildren(h('h2', {}, `Containers (${r.containers.length})`), dataTable({
-      columns: [
-        { key: 'name', label: 'Name' }, { key: 'image', label: 'Image' },
-        { key: 'state', label: 'State', render: (c) => h('span', { class: 'badge ' + (c.state === 'running' ? 'ok' : c.state === 'exited' ? '' : 'warn') }, c.state) },
-        { key: 'status', label: 'Status' }, { key: 'cpu', label: 'CPU', num: true }, { key: 'mem', label: 'Memory', num: true }, { key: 'net', label: 'Net I/O', num: true }, { key: 'pids', label: 'PIDs', num: true }, { key: 'ports', label: 'Ports', wrap: true },
-      ],
-      rows: r.containers, empty: 'No containers',
-      rowActions: (c) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+    const containerActions = (c) => h('span', { class: 'row', style: { gap: '4px', flexWrap: 'wrap', marginTop: '5px' } },
         isAdmin ? h('button', { class: 'sm', cmd: `docker inspect ${c.name}   # then: docker update --memory/--cpus/--restart …`, onclick: () => limitsModal(c) }, 'Limits') : null,
         c.state === 'running' ? h('button', { class: 'sm', cmd: `docker stats ${c.name}   # refreshed every 2 s` + (isAdmin ? `\ndocker top ${c.name}` : ''), onclick: () => statsModal(c) }, 'Stats') : null,
         c.state === 'running' && isAdmin && state.features.exec ? h('button', { class: 'sm', cmd: `docker exec ${c.name} sh -c "<what you type>"`, onclick: () => shellModal(c) }, 'Shell') : null,
         isAdmin ? h('button', { class: 'sm', cmd: `docker logs --tail 500 --timestamps ${c.name}`, onclick: () => logs(c) }, 'Logs') : null,
         ...(isAdmin ? (c.state === 'running' ? [h('button', { class: 'sm', cmd: `docker restart ${c.name}`, onclick: () => dact(c.id, 'restart') }, 'Restart'), h('button', { class: 'sm danger', cmd: `docker stop ${c.name}`, onclick: () => dact(c.id, 'stop') }, 'Stop')]
-          : [h('button', { class: 'sm', cmd: `docker start ${c.name}`, onclick: () => dact(c.id, 'start') }, 'Start'), h('button', { class: 'sm danger', cmd: `docker rm ${c.name}   # removes the stopped container (not its image)`, onclick: () => dact(c.id, 'rm') }, 'Remove')]) : [])),
+          : [h('button', { class: 'sm', cmd: `docker start ${c.name}`, onclick: () => dact(c.id, 'start') }, 'Start'), h('button', { class: 'sm danger', cmd: `docker rm ${c.name}   # removes the stopped container (not its image)`, onclick: () => dact(c.id, 'rm') }, 'Remove')]) : []));
+    cBox.replaceChildren(h('h2', {}, `Containers (${r.containers.length})`), dataTable({
+      columns: [
+        { key: 'name', label: 'Name', render: (c) => h('div', {}, h('div', { style: { fontWeight: 600 } }, c.name), containerActions(c)) },
+        { key: 'image', label: 'Image' },
+        { key: 'state', label: 'State', render: (c) => h('div', {}, h('span', { class: 'badge ' + (c.state === 'running' ? 'ok' : c.state === 'exited' ? '' : 'warn') }, c.state), h('div', { class: 'muted', style: { fontSize: '12px', whiteSpace: 'normal', maxWidth: '150px', marginTop: '3px' } }, c.status)) },
+        { key: 'cpu', label: 'CPU', num: true }, { key: 'mem', label: 'Memory', num: true }, { key: 'ports', label: 'Ports', render: (c) => portCell(c.ports) },
+      ],
+      rows: r.containers, empty: 'No containers',
     }));
     iBox.replaceChildren(h('h2', {}, `Images (${r.images.length})`), dataTable({
       columns: [{ key: 'repo', label: 'Repository' }, { key: 'tag', label: 'Tag' }, { key: 'id', label: 'ID' }, { key: 'size', label: 'Size', num: true }, { key: 'created', label: 'Created' }],
@@ -995,9 +1038,10 @@ function pageDocker() {
     await loadRegistries();
   }
   poll(load, 8000);
+  const linkLine = h('div', {}); const drawLinkLine = () => linkLine.replaceChildren(linkHostLine(() => { drawLinkLine(); load(); }) || ''); drawLinkLine();
   return h('div', {}, pageHeader('Docker', 'Containers and images', isAdmin ? h('span', { class: 'row' },
     h('button', { class: 'primary', cmd: 'docker run -d …   # opens the form', onclick: () => createContainer() }, 'Create container'),
-    h('button', { cmd: 'docker pull <image>  /  docker build -t <tag> …', onclick: createImage }, 'Create image')) : null), cBox, iBox, dBox, vBox, nBox, rBox);
+    h('button', { cmd: 'docker pull <image>  /  docker build -t <tag> …', onclick: createImage }, 'Create image')) : null), linkLine, cBox, iBox, dBox, vBox, nBox, rBox);
 }
 
 // ---------------------------------------------------------------- docker compose
@@ -1073,7 +1117,7 @@ function pageCompose() {
         dataTable({
           columns: [{ key: 'service', label: 'Service' }, { key: 'image', label: 'Image' },
             { key: 'state', label: 'State', render: (c) => h('span', { class: 'badge ' + (c.state === 'running' ? 'ok' : c.state === 'exited' ? '' : 'warn') }, c.state + (c.health ? ` (${c.health})` : '')) },
-            { key: 'status', label: 'Status' }, { key: 'ports', label: 'Ports', wrap: true }],
+            { key: 'status', label: 'Status' }, { key: 'ports', label: 'Ports', render: (c) => portCell(c.ports) }],
           rows: r.services, empty: managedSel ? 'No containers yet. Press Up to create them.' : 'No containers',
           rowActions: isAdmin ? (c) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
             h('button', { class: 'sm', cmd: `docker compose -p ${name} logs --tail 500 ${c.service}`, onclick: () => showLogs(name, c.service) }, 'Logs'),
@@ -1103,7 +1147,8 @@ function pageCompose() {
     if (selected && r.projects.some((p) => p.name === selected)) openProject(selected); else if (selected) { selected = null; detailBox.style.display = 'none'; }
   }
   poll(load, 10000);
-  return h('div', {}, pageHeader('Compose', 'Docker Compose projects', isAdmin ? h('button', { class: 'primary', cmd: 'mkdir -p /srv/compose/<name> && docker compose up -d', onclick: () => editor({ create: true }) }, 'New project') : null), listBox, detailBox);
+  const linkLine = h('div', {}); const drawLinkLine = () => linkLine.replaceChildren(linkHostLine(() => { drawLinkLine(); load(); }) || ''); drawLinkLine();
+  return h('div', {}, pageHeader('Compose', 'Docker Compose projects', isAdmin ? h('button', { class: 'primary', cmd: 'mkdir -p /srv/compose/<name> && docker compose up -d', onclick: () => editor({ create: true }) }, 'New project') : null), linkLine, listBox, detailBox);
 }
 
 // ---------------------------------------------------------------- network
