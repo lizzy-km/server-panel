@@ -14,7 +14,7 @@ and a terminal for that machine. Add as many servers as you like and switch betw
 | **Domains** | nginx virtual hosts for apps / URLs / static sites, **Let's Encrypt** certificates with auto-renewal, DNS checks (3 resolvers, A/AAAA/CNAME/NS/MX/TXT/CAA), HTTP/HTTPS checks including *direct-to-server* before DNS cut-over, **editable nginx config** (per domain and `nginx.conf` / `conf.d`) |
 | **Services** | systemd units: state, enable/disable, start/stop/restart, `systemctl status` |
 | **Updates** | `dnf` updates with security advisories (ALAS), reboot-required notice; update one package / security-only / all |
-| **Docker** | Containers (state, CPU, memory, ports) and images; start/stop/restart/remove, logs |
+| **Docker** | Containers (state, CPU, memory, ports) and images; start/stop/restart/remove, logs. **Create container** form (image, name, ports, env, volumes, command, restart policy, start now or just create), **Create image** (pull from a registry, build from a pasted Dockerfile, or build from an https Git repository, with a live log), Run/Remove on each image, and an **Install Docker** button when the server has none |
 | **Network** | Interfaces and listening sockets with owning process |
 | **Files** | Browse, edit (Ctrl+S), upload (drag & drop), download, rename, chmod, delete over SFTP, confined to a root folder |
 | **Logs** | journald (by unit/priority) and `/var/log` files, text filter, follow mode |
