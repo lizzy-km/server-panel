@@ -105,3 +105,31 @@ test('docker exec: output without the folder marker (command used exec) is still
   const r = await ops.dockerExec(host, { id: 'web', command: 'exec echo replaced', workdir: '/srv' });
   assert.deepEqual([r.output, r.cwd, r.code], ['replaced\n', '/srv', 0]);
 });
+
+test('docker cleanup: prune arguments are built from validated options only', async () => {
+  const A = ops.dockerPruneArgs;
+  assert.deepEqual(A({ target: 'images' }), ['image', 'prune', '-f']);
+  assert.deepEqual(A({ target: 'images', all: true, olderThanHours: 48 }), ['image', 'prune', '-f', '-a', '--filter', 'until=48h']);
+  assert.deepEqual(A({ target: 'containers', all: true }), ['container', 'prune', '-f'], 'containers have no -a');
+  assert.deepEqual(A({ target: 'builder', all: true }), ['builder', 'prune', '-f', '-a']);
+  assert.deepEqual(A({ target: 'system', all: true }), ['system', 'prune', '-f', '-a']);
+  for (const bad of [{ target: 'volumes' }, { target: '--all' }, {}, { target: 'images', volumes: true }, { target: 'system', volumes: false }, { target: 'system', olderThanHours: 'x;id' }, { target: 'system', olderThanHours: 0 }, { target: 'system', olderThanHours: 1.5 }, { target: 'system', olderThanHours: 999999 }]) {
+    assert.throws(() => A(bad), (e) => e.status === 400, JSON.stringify(bad));
+  }
+  const host = { runPriv: async () => ({ ok: true, stdout: 'Deleted Images:\nx\n\nTotal reclaimed space: 1.5GB\n', stderr: '' }) };
+  assert.equal((await ops.dockerPrune(host, { target: 'images' })).reclaimed, '1.5GB');
+  const df = { runPriv: async () => ({ ok: true, stdout: '{"Type":"Images","TotalCount":"3","Active":"1","Size":"1.2GB","Reclaimable":"900MB (75%)"}\n', stderr: '' }) };
+  assert.deepEqual((await ops.dockerDiskUsage(df)).usage[0], { type: 'Images', total: 3, active: 1, size: '1.2GB', reclaimable: '900MB (75%)' });
+});
+
+test('docker volume prune: named volumes need -a on Docker 23+, with a fallback for older Docker', async () => {
+  const calls = [];
+  const modern = { runPriv: async (c, args) => { calls.push(args); return { ok: true, stdout: 'Total reclaimed space: 10MB', stderr: '' }; } };
+  await ops.dockerVolumeAction(modern, { action: 'prune' });
+  await ops.dockerVolumeAction(modern, { action: 'prune', all: true });
+  assert.deepEqual(calls, [['volume', 'prune', '-f'], ['volume', 'prune', '-f', '-a']]);
+  const old = []; 
+  const legacy = { runPriv: async (c, args) => { old.push(args); return args.includes('-a') ? { ok: false, stdout: '', stderr: 'unknown shorthand flag: \'a\' in -a' } : { ok: true, stdout: '', stderr: '' }; } };
+  await ops.dockerVolumeAction(legacy, { action: 'prune', all: true });
+  assert.deepEqual(old, [['volume', 'prune', '-f', '-a'], ['volume', 'prune', '-f']]);
+});

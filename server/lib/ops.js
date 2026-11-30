@@ -195,9 +195,12 @@ async function dockerInspect(host, kind, name) {
 async function dockerVolumeAction(host, spec) {
   const action = String(spec.action || '');
   if (action === 'prune') {
-    const r = await host.runPriv('docker', ['volume', 'prune', '-f'], { timeout: 120000 });
+    // Docker 23+ removes only ANONYMOUS volumes unless -a is given; older versions removed every unused volume and do not know -a
+    let r = await host.runPriv('docker', ['volume', 'prune', '-f', ...(spec.all === true ? ['-a'] : [])], { timeout: 120000 });
+    if (!r.ok && spec.all === true && /unknown shorthand flag/i.test(r.stderr)) r = await host.runPriv('docker', ['volume', 'prune', '-f'], { timeout: 120000 });
     if (!r.ok) throw dockerFail(r);
-    return { ok: true, output: r.stdout.trim() };
+    const m = /Total reclaimed space:\s*(.+)/i.exec(r.stdout);
+    return { ok: true, reclaimed: m ? m[1].trim() : '', output: r.stdout.trim() };
   }
   const name = String(spec.name || '').trim();
   if (!DOCKER_ID_RE.test(name)) throw httpError(400, 'Invalid volume name (letters, digits, _ . -)');
@@ -293,6 +296,39 @@ async function dockerExec(host, spec) {
     return { output: out, code: r.code, cwd: workdir, ms: Date.now() - started, timedOut: false }; // e.g. the command replaced the shell with `exec`
   }
   return { output: out.slice(0, i), cwd: out.slice(i + 1 + CWD_MARK.length).trim(), code: r.code, ms: Date.now() - started, timedOut: !!r.timedOut };
+}
+
+// ---- disk usage and cleanup ----
+const PRUNE_TARGETS = ['images', 'containers', 'builder', 'system'];
+
+async function dockerDiskUsage(host) {
+  const r = await host.runPriv('docker', ['system', 'df', '--format', '{{json .}}'], { timeout: 60000 });
+  if (!r.ok) throw httpError(400, (r.stderr || 'docker failed').trim().slice(-500));
+  return { usage: jsonLines(r.stdout).map((o) => ({ type: o.Type, total: Number(o.TotalCount) || 0, active: Number(o.Active) || 0, size: o.Size || '', reclaimable: o.Reclaimable || '' })) };
+}
+
+/** Argument list for one of docker's prune commands. `all` = every unused image / cache entry, not only dangling ones. */
+function dockerPruneArgs(spec) {
+  const target = String(spec.target || '');
+  if (!PRUNE_TARGETS.includes(target)) throw httpError(400, 'Invalid cleanup target');
+  const args = target === 'images' ? ['image', 'prune'] : target === 'containers' ? ['container', 'prune'] : target === 'builder' ? ['builder', 'prune'] : ['system', 'prune'];
+  args.push('-f');
+  if (spec.all === true && target !== 'containers') args.push('-a');
+  if (spec.volumes !== undefined) throw httpError(400, 'Volumes are cleaned up separately (volume prune): `system prune --volumes` only removes anonymous ones and needs -a, which would also delete every unused image');
+  if (spec.olderThanHours !== undefined && spec.olderThanHours !== null && spec.olderThanHours !== '') {
+    const n = Number(spec.olderThanHours);
+    if (!Number.isInteger(n) || n < 1 || n > 87600) throw httpError(400, 'Age must be a whole number of hours between 1 and 87600');
+    args.push('--filter', `until=${n}h`);
+  }
+  return args;
+}
+
+async function dockerPrune(host, spec) {
+  const args = dockerPruneArgs(spec || {});
+  const r = await host.runPriv('docker', args, { timeout: 10 * 60 * 1000 });
+  if (!r.ok) throw httpError(400, (r.stderr || 'docker failed').trim().slice(-800));
+  const m = /Total reclaimed space:\s*(.+)/i.exec(r.stdout);
+  return { ok: true, reclaimed: m ? m[1].trim() : '', output: r.stdout.trim().slice(-20000) };
 }
 
 // ======================= Files =======================
@@ -508,7 +544,7 @@ async function writeCrontab(host, content) {
 
 module.exports = {
   listServices, serviceAction, serviceStatus, parseUnits, UNIT_RE,
-  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerNetworks, dockerStats, dockerExec, dockerInspect, dockerVolumeAction, dockerNetworkAction,
+  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerNetworks, dockerStats, dockerExec, dockerDiskUsage, dockerPrune, dockerPruneArgs, dockerInspect, dockerVolumeAction, dockerNetworkAction,
   FileManager, LogReader, filterLines,
   readCrontab, writeCrontab, validateCrontab,
 };

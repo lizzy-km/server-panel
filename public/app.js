@@ -660,6 +660,7 @@ function pageDocker() {
   const cBox = h('div', { class: 'card' }), iBox = h('div', { class: 'card', style: { marginTop: '14px' } });
   const vBox = h('div', { class: 'card', style: { marginTop: '14px' } }), nBox = h('div', { class: 'card', style: { marginTop: '14px' } });
   const rBox = h('div', { class: 'card', style: { marginTop: '14px' } });
+  const dBox = h('div', { class: 'card', style: { marginTop: '14px' } });
   async function dact(id, action) {
     if (['stop', 'kill', 'rm', 'restart'].includes(action) && !(await confirmDialog(`${action} container?`, id, action))) return;
     try { await api('/api/docker/action', { method: 'POST', body: { id, action } }); toast(`${action}: ok`); load(); } catch (e) { fail(e); }
@@ -811,11 +812,76 @@ function pageDocker() {
           h('button', { class: 'sm danger', cmd: 'panel: deletes the saved credential from the panel (servers stay logged in)', onclick: async () => { if (!(await confirmDialog('Forget saved login?', `${r.name}. Servers that are already logged in stay logged in.`, 'Forget'))) return; try { await api('/api/registry/saved/delete', { method: 'POST', body: { id: r.id } }); load(); } catch (e) { fail(e); } } }, 'Forget')),
       }));
   }
+  let usage = []; let usageAt = 0; // `docker system df` can be slow on busy hosts: refresh at most once a minute (and after a cleanup)
+  const reclaimOf = (type) => (usage.find((u) => u.type === type) || {}).reclaimable || 'unknown';
+  async function doPrune(body, okLabel) {
+    try {
+      const r = await api('/api/docker/prune', { method: 'POST', body });
+      usageAt = 0;
+      toast(`${okLabel}: ${r.reclaimed ? r.reclaimed + ' freed' : 'nothing to remove'}`);
+      if (r.output) modal('Cleanup result', h('pre', { class: 'out' }, r.output), { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] });
+      load();
+    } catch (e) { fail(e); }
+  }
+  function ageField() {
+    const input = h('input', { type: 'number', min: 1, placeholder: 'any age', style: { width: '110px' } });
+    const unit = h('select', {}, h('option', { value: 24 }, 'days'), h('option', { value: 1 }, 'hours'));
+    return { input, el: field('Only older than', h('span', { class: 'row', style: { gap: '6px' } }, input, unit), 'Leave empty to include everything that is unused. Does not apply to volumes.'), hours: () => (input.value ? Number(input.value) * Number(unit.value) : undefined) };
+  }
+  function pruneImages() {
+    const all = h('select', {}, h('option', { value: 'dangling' }, 'Dangling only (untagged leftovers of builds)'), h('option', { value: 'all' }, 'All unused images (not used by any container)'));
+    const age = ageField();
+    modal('Remove unused images', h('div', {}, field('Which images', all, `Reclaimable now: ${reclaimOf('Images')}. Images used by any container, running or stopped, are never removed.`), age.el), { actions: [
+      { label: 'Cancel', onclick: (c) => c() },
+      { label: 'Remove', cls: 'danger', cmd: 'docker image prune -f [-a] [--filter until=<age>]', onclick: (close) => { close(); doPrune({ target: 'images', all: all.value === 'all', olderThanHours: age.hours() }, 'Images'); } },
+    ] });
+  }
+  function systemCleanup() {
+    const allImg = h('input', { type: 'checkbox' }), cache = h('input', { type: 'checkbox', checked: true }), vols = h('input', { type: 'checkbox' });
+    const age = ageField();
+    age.input.addEventListener('input', () => { vols.disabled = !!age.input.value; if (vols.disabled) vols.checked = false; });
+    const row = (box, text) => h('label', { class: 'row', style: { gap: '6px', alignItems: 'center', margin: '4px 0' } }, box, text);
+    modal('System cleanup', h('div', {}, h('p', { class: 'muted' }, 'Always removes stopped containers, unused networks and dangling images.'),
+      row(allImg, 'Also remove ALL unused images (anything no container uses; compose projects that are down will have to pull again)'),
+      row(cache, 'Also remove build cache'), row(vols, 'Also remove ALL UNUSED VOLUMES, named ones too (their data is deleted and cannot be recovered; not available together with an age)'), age.el), { wide: true, actions: [
+      { label: 'Cancel', onclick: (c) => c() },
+      { label: 'Clean up', cls: 'danger', cmd: 'docker system prune -f [-a] [--filter until=<age>]\ndocker builder prune -f   # when build cache is ticked\ndocker volume prune -f -a   # when volumes are ticked', onclick: async (close) => {
+        if (vols.checked) { const t = await promptDialog('Delete unused volumes?', 'Their data is deleted for good. Type "delete volumes" to confirm.'); if (t !== 'delete volumes') { if (t !== null && t !== undefined) toast('Not confirmed, nothing was removed'); return; } }
+        close();
+        await doPrune({ target: 'system', all: allImg.checked, olderThanHours: age.hours() }, 'System cleanup');
+        if (vols.checked) { try { const v = await api('/api/docker/volume', { method: 'POST', body: { action: 'prune', all: true } }); toast(`Volumes: ${v.reclaimed ? v.reclaimed + ' freed' : 'nothing to remove'}`); load(); } catch (e) { fail(e); } }
+        if (cache.checked) await doPrune({ target: 'builder', all: allImg.checked, olderThanHours: age.hours() }, 'Build cache');
+      } },
+    ] });
+  }
+  async function loadUsage() {
+    const r = await api('/api/docker/df').catch(() => ({ usage: [] }));
+    usage = r.usage; usageAt = Date.now();
+    dBox.replaceChildren(h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, h('h2', { style: { margin: 0 } }, 'Disk usage and cleanup'),
+      isAdmin ? h('span', { class: 'row' },
+        h('button', { class: 'sm', cmd: 'docker image prune -f   # dangling images; "all unused" adds -a', onclick: pruneImages }, 'Prune images…'),
+        h('button', { class: 'sm', cmd: 'docker container prune -f   # removes every stopped container', onclick: async () => { if (await confirmDialog('Remove stopped containers?', `Removes every container that is not running. Reclaimable: ${reclaimOf('Containers')}.`, 'Remove')) doPrune({ target: 'containers' }, 'Containers'); } }, 'Prune containers'),
+        h('button', { class: 'sm', cmd: 'docker builder prune -f   # build cache', onclick: async () => { if (await confirmDialog('Remove build cache?', `Next builds will be slower once. Reclaimable: ${reclaimOf('Build Cache')}.`, 'Remove')) doPrune({ target: 'builder' }, 'Build cache'); } }, 'Prune build cache'),
+        h('button', { class: 'sm danger', cmd: 'docker system prune -f [-a]   # volumes and build cache are separate options', onclick: systemCleanup }, 'System cleanup…')) : null),
+      dataTable({ columns: [{ key: 'type', label: 'Type' }, { key: 'total', label: 'Total', num: true }, { key: 'active', label: 'Active', num: true }, { key: 'size', label: 'Size', num: true }, { key: 'reclaimable', label: 'Reclaimable', num: true }], rows: usage, empty: 'No data' }));
+  }
   async function inspect(kind, name) {
     try { const r = await api(`/api/docker/inspect?kind=${kind}&name=${encodeURIComponent(name)}`); modal(`${kind} ${name}`, h('pre', { class: 'out' }, r.output), { wide: true, actions: [{ label: 'Close', onclick: (x) => x() }] }); } catch (e) { fail(e); }
   }
   async function dockerObj(kind, body, okMsg) {
     try { const r = await api(`/api/docker/${kind}`, { method: 'POST', body }); toast(okMsg || 'Done'); load(); return r; } catch (e) { fail(e); }
+  }
+  async function pruneVolumes() {
+    const mode = h('select', {}, h('option', { value: 'anon' }, 'Anonymous volumes only (leftovers of removed containers)'), h('option', { value: 'all' }, 'ALL unused volumes, including named ones'));
+    modal('Remove unused volumes', h('div', {}, field('Which volumes', mode, 'A volume is unused when no container (running or stopped) uses it. Their data is deleted and cannot be recovered.')), { actions: [
+      { label: 'Cancel', onclick: (c) => c() },
+      { label: 'Remove', cls: 'danger', cmd: 'docker volume prune -f [-a]', onclick: async (close) => {
+        if (mode.value === 'all') { const t = await promptDialog('Delete all unused volumes?', 'Named volumes may hold databases or uploads. Type "delete volumes" to confirm.'); if (t !== 'delete volumes') { if (t !== null && t !== undefined) toast('Not confirmed, nothing was removed'); return; } }
+        close();
+        const x = await dockerObj('volume', { action: 'prune', all: mode.value === 'all' }, 'Unused volumes removed');
+        if (x && x.output) modal('Prune result', h('pre', { class: 'out' }, x.output), { actions: [{ label: 'Close', onclick: (c) => c() }] });
+      } },
+    ] });
   }
   function createVolume() {
     const name = h('input', { placeholder: 'app-data', style: { width: '100%' } });
@@ -843,7 +909,7 @@ function pageDocker() {
             if (!(await confirmDialog('Install Docker?', 'Installs the docker package with dnf on this server and starts it at boot.', 'Install'))) return;
             try { const j = await api('/api/provision/install', { method: 'POST', body: { tools: ['docker'] } }); logModal('Installing Docker', { url: `/api/jobs/log?id=${j.id}` }); } catch (e) { fail(e); }
           } }, 'Install Docker')) : null));
-      iBox.replaceChildren(); vBox.replaceChildren(); nBox.replaceChildren(); rBox.replaceChildren(); return;
+      iBox.replaceChildren(); vBox.replaceChildren(); nBox.replaceChildren(); rBox.replaceChildren(); dBox.replaceChildren(); return;
     }
     cBox.replaceChildren(h('h2', {}, `Containers (${r.containers.length})`), dataTable({
       columns: [
@@ -869,7 +935,7 @@ function pageDocker() {
     const [vr, nr] = await Promise.all([api('/api/docker/volumes').catch(() => ({ volumes: [] })), api('/api/docker/networks').catch(() => ({ networks: [] }))]);
     vBox.replaceChildren(h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, h('h2', { style: { margin: 0 } }, `Volumes (${vr.volumes.length})`),
       isAdmin ? h('span', { class: 'row' }, h('button', { class: 'sm', cmd: 'docker volume create <name>', onclick: createVolume }, 'Create volume'),
-        h('button', { class: 'sm danger', cmd: 'docker volume prune -f   # deletes every volume no container uses', onclick: async () => { if (await confirmDialog('Remove unused volumes?', 'Deletes every volume that no container uses, with its data. This cannot be undone.', 'Prune')) { const x = await dockerObj('volume', { action: 'prune' }, 'Unused volumes removed'); if (x && x.output) modal('Prune result', h('pre', { class: 'out' }, x.output), { actions: [{ label: 'Close', onclick: (c) => c() }] }); } } }, 'Prune unused')) : null),
+        h('button', { class: 'sm danger', cmd: 'docker volume prune -f [-a]   # -a also removes named volumes', onclick: pruneVolumes }, 'Prune unused')) : null),
       dataTable({
         columns: [{ key: 'name', label: 'Name' }, { key: 'driver', label: 'Driver' }, { key: 'project', label: 'Compose project', render: (v) => v.project || '' },
           { key: 'unused', label: 'In use', render: (v) => h('span', { class: 'badge ' + (v.unused ? 'warn' : 'ok') }, v.unused ? 'unused' : 'in use') }],
@@ -889,12 +955,13 @@ function pageDocker() {
           isAdmin ? h('button', { class: 'sm', cmd: `docker network inspect ${n.name}`, onclick: () => inspect('network', n.name) }, 'Inspect') : null,
           isAdmin && !n.builtin ? h('button', { class: 'sm danger', cmd: `docker network rm ${n.name}`, onclick: async () => { if (await confirmDialog('Remove network?', n.name, 'Remove')) dockerObj('network', { action: 'rm', name: n.name }, 'Network removed'); } }, 'Remove') : null),
       }));
+    if (!usageAt || Date.now() - usageAt > 60000) await loadUsage();
     await loadRegistries();
   }
   poll(load, 8000);
   return h('div', {}, pageHeader('Docker', 'Containers and images', isAdmin ? h('span', { class: 'row' },
     h('button', { class: 'primary', cmd: 'docker run -d …   # opens the form', onclick: () => createContainer() }, 'Create container'),
-    h('button', { cmd: 'docker pull <image>  /  docker build -t <tag> …', onclick: createImage }, 'Create image')) : null), cBox, iBox, vBox, nBox, rBox);
+    h('button', { cmd: 'docker pull <image>  /  docker build -t <tag> …', onclick: createImage }, 'Create image')) : null), cBox, iBox, dBox, vBox, nBox, rBox);
 }
 
 // ---------------------------------------------------------------- docker compose
