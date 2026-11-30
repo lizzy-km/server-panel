@@ -29,6 +29,8 @@ function loadConfig(env = process.env) {
     nginxConf: env.PANEL_NGINX_CONF || '', // pass `-c <file>` to nginx (tests)
     letsencryptDir: env.PANEL_LETSENCRYPT_DIR || '/etc/letsencrypt',
     phpSocket: env.PANEL_PHP_SOCKET || 'unix:/run/php-fpm/www.sock', // PHP-FPM socket nginx talks to
+    phpSocketAuto: !env.PANEL_PHP_SOCKET, // read the real address from the server's PHP-FPM pool instead of assuming this one
+    phpFpmPool: env.PANEL_PHP_FPM_POOL || '/etc/php-fpm.d/www.conf',
     backupRoot: env.PANEL_BACKUP_DIR || '/var/backups/panel/jobs',
     backupScriptDir: env.PANEL_BACKUP_SCRIPT_DIR || '/opt/panel-backups',
     sshdDropinDir: env.PANEL_SSHD_DROPIN_DIR || '/etc/ssh/sshd_config.d',

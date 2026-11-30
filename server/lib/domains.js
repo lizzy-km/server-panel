@@ -244,13 +244,14 @@ class DomainManager {
   }
 
   /** For apps that nginx serves directly (static builds, PHP): where the files are and how to serve them. */
-  appCtx(site) {
-    if (site.upstream && site.upstream.type === 'php') return { mode: 'php', root: site.upstream.root, fastcgi: this.config.phpSocket };
+  appCtx(site, fastcgi) {
+    fastcgi = fastcgi || this.config.phpSocket;
+    if (site.upstream && site.upstream.type === 'php') return { mode: 'php', root: site.upstream.root, fastcgi };
     if (!site.upstream || site.upstream.type !== 'app') return null;
     const app = this.deploy.apps.find((a) => a.id === site.upstream.appId);
     if (!app) return null;
     const cfg = P.resolve(app);
-    return cfg.mode === 'service' ? null : { mode: cfg.mode, root: `${this.deploy.appDir(app)}/live`, spa: cfg.spa, fastcgi: this.config.phpSocket };
+    return cfg.mode === 'service' ? null : { mode: cfg.mode, root: `${this.deploy.appDir(app)}/live`, spa: cfg.spa, fastcgi };
   }
 
   // ------------------------------------------------------------------ folders: what is in it, and can nginx read it?
@@ -324,6 +325,90 @@ done
     return out;
   }
 
+  // ------------------------------------------------------------------ PHP-FPM: where is it really listening?
+
+  /** The address nginx must use for PHP-FPM: read from the pool file (a different socket path or a TCP port is common). */
+  async fastcgiFor(host) {
+    if (!this.config.phpSocketAuto) return this.config.phpSocket;
+    const r = await host.runPriv('grep', ['-hE', '^[[:space:]]*listen[[:space:]]*=', this.config.phpFpmPool]).catch(() => null);
+    const v = r && r.ok ? (r.stdout.split('\n')[0].split('=')[1] || '').trim() : '';
+    if (/^\/[A-Za-z0-9._\/-]+$/.test(v)) return `unix:${v}`;
+    if (/^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:]+\]|localhost):\d{1,5}$/i.test(v)) return v;
+    return this.config.phpSocket;
+  }
+
+  /** "Why does this site not work?": checks nginx, the folder, PHP-FPM and a real request from the server itself. */
+  async diagnose(site) {
+    const host = this.servers.entry(site.serverId).host;
+    const checks = [];
+    const add = (id, title, st, detail, fix) => checks.push({ id, title, status: st, detail, fix: fix || null });
+    const u = site.upstream || {};
+    const t = await this.nginxTest(host).catch((e) => ({ ok: false, output: e.message }));
+    add('nginx', 'nginx accepts its configuration', t.ok ? 'ok' : 'bad', t.ok ? 'nginx -t passes.' : `nginx -t fails: ${String(t.output).trim().split('\n').slice(-2).join(' ')}`);
+    const act = await host.run('systemctl', ['is-active', 'nginx']);
+    add('nginx-run', 'nginx is running', act.stdout.trim() === 'active' ? 'ok' : 'bad', act.stdout.trim() === 'active' ? 'Running.' : 'nginx is not running (Services → nginx → Start).');
+    let root = null;
+    if (u.type === 'php' || u.type === 'static') root = u.root; else if (u.type === 'app') { const c = this.appCtx(site); root = c ? c.root : null; }
+    const php = (u.type === 'php') || (u.type === 'app' && (this.appCtx(site) || {}).mode === 'php');
+    if (root) {
+      const idx = php ? 'index.php' : 'index.html';
+      const r = await host.runPriv('test', ['-f', `${root}/${idx}`]);
+      add('root', `${idx} exists in the web folder`, r.ok ? 'ok' : 'bad', r.ok ? `${root}/${idx} found.` : `${root}/${idx} does not exist. ${php ? 'For Laravel the web folder must be the “public” folder inside the app.' : 'Build or deploy the site first.'}`);
+      const w = await this.accessWarnings(site).catch(() => []);
+      add('access', 'The web server user can reach the folder', w.length ? 'bad' : 'ok', w.length ? w[0] : 'Every parent folder can be entered.');
+    }
+    if (php) {
+      const fpm = await host.run('bash', ['-s'], { timeout: 20000, stdin: `USE_SUDO=${host.useSudo ? 1 : 0}
+priv() { if [ "$USE_SUDO" = 1 ] && [ "$(id -u)" != 0 ]; then sudo -n "$@"; else "$@"; fi; }
+echo "active=$(systemctl is-active php-fpm 2>/dev/null | head -1)"
+POOL=${shq(this.config.phpFpmPool)}
+L=$(priv grep -hE '^[[:space:]]*listen[[:space:]]*=' "$POOL" 2>/dev/null | head -1 | cut -d= -f2 | tr -d ' ')
+echo "listen=$L"
+for k in user group listen.owner listen.group listen.mode; do echo "$k=$(priv grep -hE "^[[:space:]]*$k[[:space:]]*=" "$POOL" 2>/dev/null | head -1 | cut -d= -f2 | tr -d ' ')"; done
+case "$L" in /*) echo "sock_exists=$(priv test -S "$L" && echo 1 || echo 0)"; echo "sock_owner=$(priv stat -c '%U:%G:%a' "$L" 2>/dev/null)"; id ${shq(this.config.webUser)} >/dev/null 2>&1 && echo "web_can=$(priv sudo -n -u ${shq(this.config.webUser)} test -w "$L" 2>/dev/null && echo 1 || echo 0)";; esac
+echo "selinux=$(getenforce 2>/dev/null)"
+` });
+      const o = {}; for (const line of fpm.stdout.split('\n')) { const i = line.indexOf('='); if (i > 0) o[line.slice(0, i)] = line.slice(i + 1).trim(); }
+      add('fpm-run', 'PHP-FPM is running', o.active === 'active' ? 'ok' : 'bad', o.active === 'active' ? 'Running.' : `PHP-FPM is ${o.active || 'not installed'} (Services → php-fpm → Start, or install PHP from Deploy).`);
+      const want = await this.fastcgiFor(host);
+      if (o.listen && o.listen.startsWith('/')) {
+        add('fpm-socket', 'PHP-FPM socket exists', o.sock_exists === '1' ? 'ok' : 'bad', o.sock_exists === '1' ? `${o.listen} (owner ${o.sock_owner}).` : `${o.listen} does not exist: PHP-FPM is not running or listens somewhere else.`);
+        if (o.sock_exists === '1' && o.web_can !== undefined) add('fpm-perm', `The web server user (${this.config.webUser}) may use the socket`, o.web_can === '1' ? 'ok' : 'bad', o.web_can === '1' ? 'Yes.' : `No: the socket belongs to ${o.sock_owner} but nginx runs as ${this.config.webUser}. This gives “502 Bad Gateway” / “connect() failed (13: Permission denied)” in the nginx error log.`, o.web_can === '1' ? null : 'fpm-socket');
+      }
+      add('fpm-addr', 'nginx uses the address PHP-FPM listens on', (o.listen && (want === `unix:${o.listen}` || want === o.listen)) || !o.listen ? 'ok' : 'warn', `PHP-FPM listens on ${o.listen || '(unknown)'}; the nginx file uses ${want}. Press “Re-apply to server” if they differ.`);
+      if (o.selinux === 'Enforcing') add('selinux', 'SELinux', 'warn', 'SELinux is enforcing. If PHP files or storage cannot be read or written, check its labels (httpd_sys_content_t / httpd_sys_rw_content_t).');
+    }
+    // a real request, from the server to itself, bypassing DNS
+    const tls = !!site.tls; const port = tls ? 443 : 80;
+    const c = await host.run('curl', ['-sS', '-k', '-o', '/dev/null', '-m', '15', '-w', '%{http_code}', '--resolve', `${site.domain}:${port}:127.0.0.1`, `${tls ? 'https' : 'http'}://${site.domain}/`], { timeout: 20000 });
+    const code = Number(c.stdout.trim());
+    const bad = !code || code >= 500; const warn = code >= 400;
+    let detail = code ? `The server answered ${code} when asked for https://${site.domain}/ itself.` : `No answer: ${(c.stderr || '').trim().split('\n').pop() || 'connection failed'}.`;
+    if (bad || warn) {
+      const log = await host.runPriv('tail', ['-n', '4', `${this.config.nginxLogDir}/${site.domain}.error.log`]);
+      if (log.ok && log.stdout.trim()) detail += `\nLast nginx errors:\n${log.stdout.trim().replace(/, client: .*?,/, ',')}`;
+    }
+    add('request', 'A request to this site works', bad ? 'bad' : warn ? 'warn' : 'ok', detail);
+    return { checks, ok: !checks.some((x) => x.status === 'bad') };
+  }
+
+  /** Let the web server user use PHP-FPM's socket (only the socket's owner/group/mode change, not the user PHP runs as). */
+  async fixFpmSocketFor(serverId) {
+    const host = this.servers.entry(serverId).host;
+    const user = this.config.webUser; const pool = this.config.phpFpmPool;
+    const body = `set -e
+priv() { if [ "${host.useSudo ? 1 : 0}" = 1 ] && [ "$(id -u)" != 0 ]; then sudo -n "$@"; else "$@"; fi; }
+[ -f ${shq(pool)} ] || { echo "PHP-FPM pool file not found: ${pool}" >&2; exit 1; }
+priv cp -n ${shq(pool)} ${shq(pool)}.before-panel
+set_key() { if priv grep -qE "^;?[[:space:]]*$1[[:space:]]*=" ${shq(pool)}; then priv sed -i -E "s|^;?[[:space:]]*$1[[:space:]]*=.*|$1 = $2|" ${shq(pool)}; else printf '%s = %s\\n' "$1" "$2" | priv tee -a ${shq(pool)} >/dev/null; fi; }
+set_key listen.owner ${shq(user)}; set_key listen.group ${shq(user)}; set_key listen.mode 0660
+priv systemctl restart php-fpm
+echo ok`;
+    const r = await host.run('bash', ['-s'], { stdin: body, timeout: 60000 });
+    if (!r.ok) throw httpError(400, (r.stderr || r.stdout).trim().split('\n').slice(-2).join(' ') || 'Could not change the PHP-FPM socket permissions');
+    return { ok: true };
+  }
+
   validateOwnership(serverId, v, selfId) {
     const all = [v.domain, ...(v.aliases || [])].filter(Boolean);
     for (const s of this.sites) {
@@ -382,8 +467,9 @@ done
     const version = await this.nginxVersion(host);
     if (!version) throw httpError(400, 'nginx is not installed on this server (Deploy → Prepare server)');
     const http2 = version[0] > 1 || (version[0] === 1 && (version[1] > 25 || (version[1] === 25 && version[2] >= 1))) ? 'directive' : 'listen';
+    const fastcgi = site.rawConfig ? null : await this.fastcgiFor(host);
     const conf = site.rawConfig ? site.rawConfig : renderNginx(site, {
-      ipv6: await this.hasIpv6(host), upstreamUrl: this.upstreamUrl(site), app: this.appCtx(site), framework: this.frameworkOf(site), tlsActive: !!site.tls, letsencryptDir: this.config.letsencryptDir,
+      ipv6: await this.hasIpv6(host), upstreamUrl: this.upstreamUrl(site), app: this.appCtx(site, fastcgi), framework: this.frameworkOf(site), tlsActive: !!site.tls, letsencryptDir: this.config.letsencryptDir,
       acmeRoot: this.config.acmeRoot, logDir: this.config.nginxLogDir, http2,
     });
     const p = this.confPath(site);
@@ -417,7 +503,8 @@ done
     const host = this.servers.entry(site.serverId).host;
     const version = (await this.nginxVersion(host).catch(() => null)) || [1, 28, 0];
     const http2 = version[0] > 1 || version[1] > 25 || (version[1] === 25 && version[2] >= 1) ? 'directive' : 'listen';
-    return renderNginx(site, { ipv6: await this.hasIpv6(host), upstreamUrl: this.upstreamUrl(site), app: this.appCtx(site), framework: this.frameworkOf(site), tlsActive: !!site.tls, letsencryptDir: this.config.letsencryptDir, acmeRoot: this.config.acmeRoot, logDir: this.config.nginxLogDir, http2 });
+    const fastcgi = await this.fastcgiFor(host);
+    return renderNginx(site, { ipv6: await this.hasIpv6(host), upstreamUrl: this.upstreamUrl(site), app: this.appCtx(site, fastcgi), framework: this.frameworkOf(site), tlsActive: !!site.tls, letsencryptDir: this.config.letsencryptDir, acmeRoot: this.config.acmeRoot, logDir: this.config.nginxLogDir, http2 });
   }
 
   // ------------------------------------------------------------------ editing nginx files directly

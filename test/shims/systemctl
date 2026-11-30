@@ -4,7 +4,7 @@ cmd="$1"; shift
 quiet=0; args=()
 for a in "$@"; do case "$a" in --quiet|-q) quiet=1;; --no-pager|--no-legend|--plain) ;; *) args+=("$a");; esac; done
 unit="${args[${#args[@]}-1]}"
-simple() { [ "$1" = nginx ] || [[ "$1" == *.timer ]] || [ "$1" = firewalld ] || [ "$1" = fail2ban ]; }
+simple() { [ "$1" = nginx ] || [[ "$1" == *.timer ]] || [ "$1" = firewalld ] || [ "$1" = fail2ban ] || [ "$1" = php-fpm ]; }
 active() { [ -f "$STATE/$1.pid" ] && kill -0 "$(cat "$STATE/$1.pid")" 2>/dev/null; }
 # like systemd (KillMode=control-group): signal the whole process group, not just the top process
 stop_unit() { if [ -f "$STATE/$1.pid" ]; then p=$(cat "$STATE/$1.pid"); kill -TERM -- "-$p" 2>/dev/null || kill "$p" 2>/dev/null; sleep 0.3; kill -KILL -- "-$p" 2>/dev/null; kill -9 "$p" 2>/dev/null; rm -f "$STATE/$1.pid"; fi; }
@@ -25,7 +25,7 @@ case "$cmd" in
       *MemoryCurrent*) echo 12345678;;
       *NRestarts*) echo 0;;
     esac;;
-  stop) case "$unit" in *.timer|firewalld|fail2ban) rm -f "$STATE/$unit.active"; exit 0;; esac; stop_unit "$unit"; rm -f "$STATE/$unit.active";;
+  stop) case "$unit" in *.timer|firewalld|fail2ban|php-fpm) rm -f "$STATE/$unit.active"; exit 0;; esac; stop_unit "$unit"; rm -f "$STATE/$unit.active";;
   reload)
     case "$unit" in sshd|ssh) echo "reload $unit" >> "$STATE/sshd.reloads"; exit 0;; esac
     echo "reload $unit" >> "$STATE/reloads.log"
