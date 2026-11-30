@@ -1,0 +1,13 @@
+.git
+.gitignore
+.gitattributes
+data
+test
+deploy
+*.log
+.env
+*.bat
+start-panel.sh
+README.md
+Dockerfile
+docker-compose.yml
