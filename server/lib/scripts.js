@@ -441,6 +441,25 @@ if [ "$(id -u)" != 0 ]; then priv usermod -aG docker "$(id -un)" || true; fi
 priv docker --version
 echo "Docker is running and starts at boot. Open the Docker page to see containers."`);
   }
+  if (want('dockercompose')) {
+    parts.push(`step "Installing the Docker Compose plugin"
+if docker compose version >/dev/null 2>&1 || priv docker compose version >/dev/null 2>&1; then echo "Docker Compose is already installed: $(priv docker compose version 2>&1 | head -1)"; else
+  command -v docker >/dev/null 2>&1 || { echo "!! Install Docker first"; exit 1; }
+  if ! priv dnf -y install docker-compose-plugin 2>/dev/null; then
+    echo "Not in the distribution repositories; downloading the official release (checksum verified)"
+    case "$(uname -m)" in x86_64) A=x86_64;; aarch64) A=aarch64;; *) echo "!! unsupported CPU: $(uname -m)"; exit 1;; esac
+    V=v2.29.7
+    U=https://github.com/docker/compose/releases/download/$V/docker-compose-linux-$A
+    curl -fsSL "$U" -o "$TMPC/docker-compose"
+    curl -fsSL "$U.sha256" -o "$TMPC/docker-compose.sha256"
+    EXP=$(awk '{print $1}' "$TMPC/docker-compose.sha256"); ACT=$(sha256sum "$TMPC/docker-compose" | awk '{print $1}')
+    [ -n "$EXP" ] && [ "$EXP" = "$ACT" ] || { echo "!! checksum mismatch - aborting"; exit 1; }
+    priv mkdir -p /usr/local/lib/docker/cli-plugins
+    priv install -m 755 "$TMPC/docker-compose" /usr/local/lib/docker/cli-plugins/docker-compose
+  fi
+fi
+priv docker compose version`);
+  }
   if (want('mariadb')) {
     parts.push(`step "Installing MariaDB (local only)"
 priv dnf -y install mariadb1011-server mariadb1011 || priv dnf -y install mariadb105-server mariadb105

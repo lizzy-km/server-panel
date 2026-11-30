@@ -255,6 +255,7 @@ const NAV = [
   { id: 'security', label: 'Security', icon: '🛡', admin: true, page: () => pageSecurity() },
   { id: 'ssh', label: 'SSH', icon: '⌨', admin: true, page: () => pageSshConfig() },
   { id: 'docker', label: 'Docker', icon: '▣', page: () => pageDocker() },
+  { id: 'compose', label: 'Compose', icon: '▤', page: () => pageCompose() },
   { id: 'network', label: 'Network', icon: '⇄', page: () => pageNetwork() },
   { sep: true, admin: true },
   { id: 'servers', label: 'Servers', icon: '☁', admin: true, page: () => pageServers() },
@@ -749,6 +750,112 @@ function pageDocker() {
   return h('div', {}, pageHeader('Docker', 'Containers and images', isAdmin ? h('span', { class: 'row' },
     h('button', { class: 'primary', cmd: 'docker run -d …   # opens the form', onclick: () => createContainer() }, 'Create container'),
     h('button', { cmd: 'docker pull <image>  /  docker build -t <tag> …', onclick: createImage }, 'Create image')) : null), cBox, iBox);
+}
+
+// ---------------------------------------------------------------- docker compose
+const COMPOSE_TEMPLATES = {
+  blank: { label: 'Blank', yaml: 'services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - "8081:80"\n', env: '' },
+  nginx: { label: 'Nginx web server', yaml: 'services:\n  web:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - "8081:80"\n    volumes:\n      - ./html:/usr/share/nginx/html:ro\n', env: '' },
+  postgres: { label: 'PostgreSQL + Adminer', yaml: 'services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}\n    volumes:\n      - dbdata:/var/lib/postgresql/data\n  adminer:\n    image: adminer\n    restart: unless-stopped\n    ports:\n      - "127.0.0.1:8082:8080"\n    depends_on: [db]\nvolumes:\n  dbdata:\n', env: 'DB_PASSWORD=change-me\n' },
+  wordpress: { label: 'WordPress + MariaDB', yaml: 'services:\n  db:\n    image: mariadb:11\n    restart: unless-stopped\n    environment:\n      MARIADB_DATABASE: wordpress\n      MARIADB_USER: wordpress\n      MARIADB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}\n      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env}\n    volumes:\n      - dbdata:/var/lib/mysql\n  wordpress:\n    image: wordpress:latest\n    restart: unless-stopped\n    depends_on: [db]\n    ports:\n      - "8083:80"\n    environment:\n      WORDPRESS_DB_HOST: db\n      WORDPRESS_DB_NAME: wordpress\n      WORDPRESS_DB_USER: wordpress\n      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}\n    volumes:\n      - wpdata:/var/www/html\nvolumes:\n  dbdata:\n  wpdata:\n', env: 'DB_PASSWORD=change-me\nDB_ROOT_PASSWORD=change-me-too\n' },
+};
+
+function pageCompose() {
+  const isAdmin = state.user.role === 'admin';
+  const listBox = h('div', { class: 'card' }), detailBox = h('div', { class: 'card', style: { marginTop: '14px', display: 'none' } });
+  let selected = null; let managedSel = false;
+  const mono = { width: '100%', fontFamily: 'monospace' };
+  const field = (label, control, hint) => h('div', { class: 'field' }, h('label', {}, label), control, hint ? h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '3px' } }, hint) : null);
+
+  async function run(name, action, extra = {}, title) {
+    try {
+      const j = await api('/api/compose/action', { method: 'POST', body: { name, action, ...extra } });
+      logModal(title || `${action}: ${name}`, { url: `/api/jobs/log?id=${j.id}`, onDone: () => { load(); if (selected === name) openProject(name); } });
+    } catch (e) { fail(e); }
+  }
+  async function showLogs(name, service) {
+    try {
+      const r = await api(`/api/compose/logs?name=${encodeURIComponent(name)}&lines=500${service ? '&service=' + encodeURIComponent(service) : ''}`);
+      modal(`Logs: ${name}${service ? ' / ' + service : ''}`, h('pre', { class: 'out' }, r.output || '(empty)'), { wide: true, actions: [{ label: 'Close', onclick: (x) => x() }] });
+    } catch (e) { fail(e); }
+  }
+
+  function editor({ name = '', yaml = COMPOSE_TEMPLATES.blank.yaml, env = '', create }) {
+    const nameIn = h('input', { value: name, placeholder: 'my-project', disabled: !create, style: { width: '100%' } });
+    const tpl = create ? h('select', { onchange: () => { const t = COMPOSE_TEMPLATES[tpl.value]; yamlIn.value = t.yaml; envIn.value = t.env; } }, Object.entries(COMPOSE_TEMPLATES).map(([k, t]) => h('option', { value: k }, t.label))) : null;
+    const yamlIn = h('textarea', { rows: 16, spellcheck: 'false', style: mono }); yamlIn.value = yaml;
+    const envIn = h('textarea', { rows: 4, spellcheck: 'false', placeholder: 'NAME=value', style: mono }); envIn.value = env;
+    const apply = h('input', { type: 'checkbox', checked: true });
+    async function save(close) {
+      try {
+        const r = await api('/api/compose/file', { method: 'PUT', body: { name: nameIn.value.trim(), yaml: yamlIn.value, env: envIn.value, create } });
+        close(); toast(r.validated ? 'Saved (validated by docker compose)' : 'Saved (docker compose not available to validate)');
+        const n = nameIn.value.trim(); load();
+        if (apply.checked) run(n, 'up', {}, `Applying ${n}`); else openProject(n);
+      } catch (e) { fail(e); }
+    }
+    modal(create ? 'New compose project' : `Edit ${name}`, h('div', {},
+      field('Project name', nameIn, create ? `Stored in the server's compose folder as <name>/compose.yaml.` : null), tpl ? field('Start from', tpl) : null,
+      field('compose.yaml', yamlIn, 'Validated with `docker compose config` before it replaces the file; if it is rejected nothing changes.'),
+      field('.env (optional)', envIn, 'Variables for ${…} in the file. Stored with mode 0600.'),
+      h('label', { class: 'row', style: { gap: '6px', alignItems: 'center' } }, apply, create ? 'Start it now (docker compose up -d)' : 'Apply now (docker compose up -d)')),
+    { wide: true, actions: [{ label: 'Cancel', onclick: (c) => c() }, { label: 'Save', cls: 'primary', cmd: 'docker compose -f compose.yaml config -q   # then: docker compose up -d', onclick: save }] });
+  }
+
+  async function openProject(name) {
+    selected = name; detailBox.style.display = '';
+    const proj = (listBox._projects || []).find((p) => p.name === name) || { managed: false };
+    managedSel = proj.managed;
+    try {
+      const r = await api(`/api/compose/ps?name=${encodeURIComponent(name)}`);
+      const act = (label, action, cls = '', extra = {}, cmd) => h('button', { class: 'sm ' + cls, cmd: cmd || `docker compose -p ${name} ${action}`, onclick: () => run(name, action, extra) }, label);
+      const projectButtons = !isAdmin ? [] : managedSel ? [
+        act('Up', 'up', 'primary', {}, 'docker compose up -d --remove-orphans'), act('Recreate', 'recreate', '', {}, 'docker compose up -d --force-recreate'), act('Pull', 'pull'), act('Build', 'build'),
+        act('Restart', 'restart'), act('Stop', 'stop'), act('Start', 'start'),
+        h('button', { class: 'sm', cmd: 'cat compose.yaml .env', onclick: async () => { try { const f = await api(`/api/compose/file?name=${encodeURIComponent(name)}`); editor({ name, yaml: f.yaml, env: f.env, create: false }); } catch (e) { fail(e); } } }, 'Edit files'),
+        h('button', { class: 'sm danger', cmd: 'docker compose down --remove-orphans', onclick: async () => { if (await confirmDialog('Take the project down?', `Stops and removes the containers and network of ${name}. Named volumes are kept.`, 'Down')) run(name, 'down'); } }, 'Down'),
+        h('button', { class: 'sm danger', cmd: 'docker compose down -v && rm -rf <project folder>', onclick: async () => {
+          const t = await promptDialog('Delete project', `Removes the containers, the volumes (all data!) and the project folder. Type "${name}" to confirm.`);
+          if (t === name) run(name, 'delete', { removeVolumes: true }, `Deleting ${name}`); else if (t !== null && t !== undefined) toast('Name did not match, nothing was deleted');
+        } }, 'Delete…'),
+      ] : [act('Restart', 'restart'), act('Stop', 'stop'), act('Start', 'start'), h('button', { class: 'sm danger', cmd: `docker compose -p ${name} down`, onclick: async () => { if (await confirmDialog('Take the project down?', `Stops and removes the containers of ${name}.`, 'Down')) run(name, 'down'); } }, 'Down')];
+      detailBox.replaceChildren(
+        h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, h('h2', { style: { margin: 0 } }, `${name} `, h('span', { class: 'badge' }, managedSel ? 'managed by the panel' : 'running on the server, not managed')),
+          h('span', { class: 'row' }, ...projectButtons, isAdmin ? h('button', { class: 'sm', cmd: `docker compose -p ${name} logs --tail 500 -t`, onclick: () => showLogs(name) }, 'Logs') : null)),
+        dataTable({
+          columns: [{ key: 'service', label: 'Service' }, { key: 'image', label: 'Image' },
+            { key: 'state', label: 'State', render: (c) => h('span', { class: 'badge ' + (c.state === 'running' ? 'ok' : c.state === 'exited' ? '' : 'warn') }, c.state + (c.health ? ` (${c.health})` : '')) },
+            { key: 'status', label: 'Status' }, { key: 'ports', label: 'Ports', wrap: true }],
+          rows: r.services, empty: managedSel ? 'No containers yet. Press Up to create them.' : 'No containers',
+          rowActions: isAdmin ? (c) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+            h('button', { class: 'sm', cmd: `docker compose -p ${name} logs --tail 500 ${c.service}`, onclick: () => showLogs(name, c.service) }, 'Logs'),
+            h('button', { class: 'sm', cmd: `docker compose -p ${name} restart ${c.service}`, onclick: () => run(name, 'restart', { service: c.service }, `Restarting ${c.service}`) }, 'Restart')) : undefined,
+        }));
+    } catch (e) { detailBox.replaceChildren(h('div', { class: 'notice' }, e.message)); }
+  }
+
+  async function load() {
+    const r = await api('/api/compose');
+    listBox._projects = r.projects;
+    if (!r.docker || !r.compose) {
+      const tool = !r.docker ? 'docker' : 'dockercompose';
+      listBox.replaceChildren(h('div', { class: 'notice' }, !r.docker ? 'Docker is not installed on this server. ' : 'Docker Compose is not installed on this server. ',
+        isAdmin ? h('button', { class: 'sm', cmd: !r.docker ? 'sudo dnf -y install docker && sudo systemctl enable --now docker' : 'sudo dnf -y install docker-compose-plugin   # or the official release binary, checksum verified',
+          onclick: async () => {
+            if (!(await confirmDialog(!r.docker ? 'Install Docker?' : 'Install Docker Compose?', 'Installs it on this server.', 'Install'))) return;
+            try { const j = await api('/api/provision/install', { method: 'POST', body: { tools: [tool] } }); logModal('Installing', { url: `/api/jobs/log?id=${j.id}`, onDone: () => load() }); } catch (e) { fail(e); }
+          } }, !r.docker ? 'Install Docker' : 'Install Docker Compose') : null));
+      detailBox.style.display = 'none'; return;
+    }
+    listBox.replaceChildren(h('h2', {}, `Projects (${r.projects.length}) `, h('span', { class: 'muted', style: { fontSize: '13px' } }, `Compose ${r.version}`)), dataTable({
+      columns: [{ key: 'name', label: 'Project' }, { key: 'status', label: 'Status' }, { key: 'managed', label: 'Managed', render: (p) => (p.managed ? 'by the panel' : 'external') }],
+      rows: r.projects, empty: 'No compose projects yet',
+      rowActions: (p) => h('button', { class: 'sm', onclick: () => openProject(p.name) }, 'Open'),
+    }));
+    if (selected && r.projects.some((p) => p.name === selected)) openProject(selected); else if (selected) { selected = null; detailBox.style.display = 'none'; }
+  }
+  poll(load, 10000);
+  return h('div', {}, pageHeader('Compose', 'Docker Compose projects', isAdmin ? h('button', { class: 'primary', cmd: 'mkdir -p /srv/compose/<name> && docker compose up -d', onclick: () => editor({ create: true }) }, 'New project') : null), listBox, detailBox);
 }
 
 // ---------------------------------------------------------------- network

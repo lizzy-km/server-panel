@@ -15,6 +15,7 @@ const { DomainManager } = require('./lib/domains');
 const { LaravelManager } = require('./lib/laravel');
 const { DatabaseManager } = require('./lib/databases');
 const { BackupManager } = require('./lib/backups');
+const { ComposeManager } = require('./lib/compose');
 const { SecurityManager } = require('./lib/security');
 const { SshConfigManager } = require('./lib/sshconfig');
 const { MysqlPanel } = require('./lib/mysqlpanel');
@@ -50,6 +51,7 @@ function createApp(overrides = {}) {
   const domains = new DomainManager({ store, servers, deploy, config });
   const laravel = new LaravelManager({ store, servers, config });
   const databases = new DatabaseManager({ servers, config });
+  const compose = new ComposeManager({ config });
   const sshconfig = new SshConfigManager({ servers, config });
   const mysqlp = new MysqlPanel({ store, vault, servers, config });
   const security = new SecurityManager({ servers, config, ssh: sshconfig });
@@ -302,6 +304,30 @@ function createApp(overrides = {}) {
     const id = require('crypto').randomUUID();
     deploy.runner.run({ id, host: ctx.srv.host, script, timeout: 30 * 60 * 1000 }).catch(() => {});
     note(ctx, 'docker_image_' + b.action, b.action === 'pull' ? b.image : b.tag);
+    return { id };
+  });
+
+  // --- docker compose projects ---
+  scoped('GET', '/api/compose', 'user', async (ctx) => compose.list(ctx.srv.host));
+  scoped('GET', '/api/compose/ps', 'user', async (ctx) => compose.ps(ctx.srv.host, q(ctx, 'name')));
+  scoped('GET', '/api/compose/file', 'admin', async (ctx) => compose.readFiles(ctx.srv.host, q(ctx, 'name')));
+  scoped('PUT', '/api/compose/file', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req, 1024 * 1024);
+    const r = await compose.saveFiles(ctx.srv.host, String(b.name || ''), { yaml: b.yaml, env: b.env, create: b.create === true });
+    note(ctx, b.create === true ? 'compose_create' : 'compose_save', b.name);
+    return r;
+  });
+  scoped('GET', '/api/compose/logs', 'admin', async (ctx) => compose.logs(ctx.srv.host, q(ctx, 'name'), { service: q(ctx, 'service'), lines: q(ctx, 'lines', 200) }));
+  scoped('POST', '/api/compose/action', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const host = ctx.srv.host;
+    const name = String(b.name || '');
+    const managed = await compose.isManaged(host, name);
+    const script = compose.actionScript({ useSudo: host.useSudo }, name, String(b.action || ''), { managed, service: b.service, removeVolumes: b.removeVolumes === true });
+    await host.connect();
+    const id = require('crypto').randomUUID();
+    deploy.runner.run({ id, host, script, timeout: 30 * 60 * 1000 }).catch(() => {});
+    note(ctx, 'compose_' + b.action, `${name}${b.service ? ' / ' + b.service : ''}${b.removeVolumes === true ? ' (with volumes)' : ''}`);
     return { id };
   });
 

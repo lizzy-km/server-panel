@@ -40,6 +40,7 @@ function loadConfig(env = process.env) {
     sshRollbackSeconds: Number(env.PANEL_SSH_ROLLBACK_SECONDS) || 90, // the server undoes an SSH hardening change by itself if the panel does not confirm it
     webUser: env.PANEL_WEB_USER || 'nginx', // the user nginx runs as (folder access checks)
     exportDir: env.PANEL_EXPORT_DIR || '/var/backups/panel/exports', // database exports / import safety dumps on the managed server
+    composeDir: env.PANEL_COMPOSE_DIR || '/srv/compose', // panel-managed Docker Compose projects on the managed servers
     acmeRoot: env.PANEL_ACME_ROOT || '/var/www/letsencrypt',
     allowLocalRepos: bool(env.PANEL_ALLOW_LOCAL_REPOS, false), // file:// repositories (tests only)
     publicUrl: (env.PANEL_PUBLIC_URL || '').replace(/\/+$/, ''), // used to display webhook URLs
