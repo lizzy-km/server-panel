@@ -18,7 +18,7 @@ function runBadge(m) {
   if (!m) return h('span', { class: 'badge' }, 'never run');
   if (m.status === 'ok') return h('span', { class: 'badge ok' }, 'OK');
   if (m.status === 'ok-not-uploaded') return h('span', { class: 'badge warn' }, 'saved, upload failed');
-  return h('span', { class: 'badge crit' }, m.status === 'failed' ? 'failed' : m.status);
+  return h('span', { class: 'badge bad' }, m.status === 'failed' ? 'failed' : m.status);
 }
 
 function pageBackups() {
@@ -30,22 +30,25 @@ function pageBackups() {
   async function load() {
     const [d, a] = await Promise.all([api('/api/backups'), api('/api/apps').catch(() => ({ apps: [] }))]);
     data = d; apps = a.apps;
-    box.replaceChildren(h('div', { class: 'card' }, h('h2', {}, `Backup jobs (${d.jobs.length})`), d.jobs.length ? dataTable({
-      columns: [
-        { key: 'name', label: 'Name', render: (j) => h('strong', {}, j.name) },
-        { key: 'sources', label: 'Backs up', sortable: false, render: (j) => h('div', { style: { fontSize: '12.5px' } }, j.sources.map((s) => h('div', {}, sourceText(s, apps)))) },
-        { key: 'schedule', label: 'When', sortable: false, render: (j) => h('div', {}, scheduleText(j.schedule), j.timer && j.timer.scheduled && !j.timer.active ? h('div', { class: 'badge crit' }, 'timer not active') : null) },
-        { key: 'last', label: 'Last backup', sortable: false, render: (j) => h('div', {}, runBadge(j.last), j.last ? h('div', { class: 'muted', style: { fontSize: '12px' } }, `${ago(runDate(j.last.run))} · ${fmt.bytes(j.last.bytes || 0)}`) : null) },
-        { key: 'keep', label: 'Keeps', render: (j) => `${j.keep}${j.s3.enabled ? ' + S3' : ''}` },
+    const cards = d.jobs.map((j) => itemCard({
+      title: j.name,
+      badge: runBadge(j.last),
+      sub: j.last ? `Last backup ${ago(runDate(j.last.run))} · ${fmt.bytes(j.last.bytes || 0)}` : 'Never backed up yet',
+      meta: [
+        ['Backs up', h('div', {}, j.sources.map((src) => h('div', {}, sourceText(src, apps))))],
+        ['When', h('span', {}, scheduleText(j.schedule), j.timer && j.timer.scheduled && !j.timer.active ? h('span', { class: 'badge bad', style: { marginLeft: '6px' } }, 'timer not active') : null)],
+        ['Keeps', `${j.keep}${j.s3.enabled ? ' + S3' : ''}`],
       ],
-      rows: d.jobs, empty: '',
-      rowActions: (j) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+      actions: [
         h('button', { class: 'sm primary', disabled: j.running, cmd: `bash /opt/panel-backups/${j.id}.sh   # the same script the timer runs\nmysqldump / pg_dump <db> | gzip > .../<time>/db-<engine>-<db>.sql.gz   # per database\ntar -czf .../<time>/files-N.tar.gz -C / <folder>   # per folder\ngzip -t / tar -tzf   # verifies every file\naws s3 cp ... --recursive   # only if S3 is on\n# then removes backups beyond the newest ${j.keep}`, onclick: () => runNow(j) }, j.running ? 'Running…' : 'Back up now'),
         h('button', { class: 'sm', cmd: 'cat <backup folder>/*/manifest.json   # reads the results each run wrote', onclick: () => historyDialog(j, load) }, 'Backups'),
         h('button', { class: 'sm', cmd: 'panel: opens the job settings. Saving rewrites the script and timer on the server.', onclick: () => jobDialog(j, apps, d, load) }, 'Edit'),
-        h('button', { class: 'sm danger', cmd: `systemctl disable --now panel-backup-${j.id}.timer\nrm /etc/systemd/system/panel-backup-${j.id}.{timer,service} /opt/panel-backups/${j.id}.sh\nrm -rf <backup folder>/${j.id}   # only if you choose to delete the files`, onclick: () => deleteJob(j, load) }, 'Delete')),
-    }) : h('div', { class: 'empty' }, 'No backup jobs yet. Create one to protect your databases and files, then schedule it so it runs by itself.')),
-    h('p', { class: 'muted', style: { fontSize: '12.5px' } }, `Backups are stored on the server in ${d.defaults.root} and scheduled with systemd timers on the server itself, so they keep running even when this panel is closed. Restoring a database replaces it after saving a safety copy; restoring files goes to a separate folder unless you choose to overwrite.`));
+        actionMenu([{ label: 'Delete job…', cls: 'danger', cmd: `systemctl disable --now panel-backup-${j.id}.timer\nrm /etc/systemd/system/panel-backup-${j.id}.{timer,service} /opt/panel-backups/${j.id}.sh\nrm -rf <backup folder>/${j.id}   # only if you choose to delete the files`, onclick: () => deleteJob(j, load) }]),
+      ],
+    }));
+    box.replaceChildren(
+      cards.length ? h('div', { class: 'items' }, cards) : h('div', { class: 'card empty' }, 'No backup jobs yet. Create one to protect your databases and files, then schedule it so it runs by itself.'),
+      h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '14px' } }, `Backups are stored on the server in ${d.defaults.root} and scheduled with systemd timers on the server itself, so they keep running even when this panel is closed. Restoring a database replaces it after saving a safety copy; restoring files goes to a separate folder unless you choose to overwrite.`));
   }
   load().catch(fail);
   return root;
@@ -145,7 +148,7 @@ async function historyDialog(job, done) {
       h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('span', {}, h('strong', {}, new Date(runDate(m.run)).toLocaleString()), ' ', runBadge(m), h('span', { class: 'muted' }, ` ${fmt.bytes(m.bytes || 0)}${m.uploaded === 'yes' ? ' · copied to S3' : ''}`)),
         h('button', { class: 'sm danger', cmd: 'rm -rf <backup folder>/<job>/<time>', onclick: async () => { if (!(await confirmDialog('Delete this backup?', 'The files are removed from the server.', 'Delete'))) return; try { await api(`/api/backups/runs?id=${job.id}&run=${m.run}`, { method: 'DELETE' }); paint().catch(fail); } catch (e) { fail(e); } } }, 'Delete')),
       h('div', {}, m.items.map((it) => h('div', { class: 'row', style: { justifyContent: 'space-between', padding: '3px 0', fontSize: '13px' } },
-        h('span', {}, it.type === 'db' ? `Database ${it.source.split(':')[1]}` : it.source, it.status !== 'ok' ? h('span', { class: 'badge crit', style: { marginLeft: '6px' } }, `failed${it.error ? `: ${it.error}` : ''}`) : h('span', { class: 'muted' }, ` ${fmt.bytes(it.bytes)}`)),
+        h('span', {}, it.type === 'db' ? `Database ${it.source.split(':')[1]}` : it.source, it.status !== 'ok' ? h('span', { class: 'badge bad', style: { marginLeft: '6px' } }, `failed${it.error ? `: ${it.error}` : ''}`) : h('span', { class: 'muted' }, ` ${fmt.bytes(it.bytes)}`)),
         it.status === 'ok' ? h('span', { class: 'row', style: { flexWrap: 'nowrap' } },
           h('a', { class: 'btn sm', style: { textDecoration: 'none', fontSize: '12px', padding: '3px 9px' }, href: withServer(`/api/backups/download?id=${job.id}&run=${m.run}&file=${encodeURIComponent(it.file)}`) }, 'Download'),
           h('button', { class: 'sm', cmd: 'panel: opens the restore options. Nothing runs until you confirm.', onclick: () => restoreDialog(job, m, it) }, 'Restore…')) : null)))))) : h('div', { class: 'empty' }, 'No backups yet. Press “Back up now”.'));

@@ -187,6 +187,37 @@ function dataTable({ columns, rows, sort, rowActions, filterText, empty = 'Nothi
       rowActions ? h('td', { class: 'num cell-actions' }, rowActions(r)) : null)))));
 }
 
+// ---------------------------------------------------------------- shared list pieces
+/** "⋯" menu for the less common actions of a row or card. The list uses fixed coordinates so scrolling table containers cannot clip it. */
+function actionMenu(items, label = 'More actions') {
+  const list = h('div', { class: 'menu-list', role: 'menu' });
+  const d = h('details', { class: 'menu' }, h('summary', { class: 'btn sm', 'aria-label': label, title: label }, '⋯'), list);
+  for (const it of items.filter(Boolean)) {
+    list.append(h('button', { class: 'menu-item' + (it.cls ? ' ' + it.cls : ''), role: 'menuitem', cmd: it.cmd, onclick: (e) => { d.open = false; it.onclick(e); } }, it.label));
+  }
+  d.addEventListener('toggle', () => {
+    if (!d.open) return;
+    for (const o of document.querySelectorAll('details.menu[open]')) if (o !== d) o.open = false;
+    const r = d.querySelector('summary').getBoundingClientRect();
+    list.style.position = 'fixed';
+    const need = list.offsetHeight;
+    list.style.top = `${innerHeight - r.bottom > need + 12 ? r.bottom + 4 : Math.max(8, r.top - need - 4)}px`;
+    list.style.left = 'auto'; list.style.right = `${Math.max(8, innerWidth - r.right)}px`;
+  });
+  return d;
+}
+document.addEventListener('click', (e) => { for (const o of document.querySelectorAll('details.menu[open]')) if (!o.contains(e.target)) o.open = false; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') for (const o of document.querySelectorAll('details.menu[open]')) o.open = false; });
+
+/** A list entry as a card: title + badge, a sub line, label/value pairs, and a row of actions. Used where a table would need 5+ columns. */
+function itemCard({ title, badge, sub, meta = [], actions = [] }) {
+  return h('div', { class: 'item' },
+    h('div', { class: 'item-head' }, h('div', { class: 'item-title' }, title), badge || null),
+    sub ? h('div', { class: 'item-sub' }, sub) : null,
+    meta.filter(Boolean).length ? h('div', { class: 'item-meta' }, meta.filter(Boolean).flatMap(([k, v]) => [h('span', { class: 'k' }, k), h('span', { class: 'v' }, v)])) : null,
+    actions.filter(Boolean).length ? h('div', { class: 'item-actions' }, actions.filter(Boolean)) : null);
+}
+
 // ---------------------------------------------------------------- charts
 function lineChart({ series, max = 100, format = (v) => `${v.toFixed(0)}%`, height = 150 }) {
   const W = 600, H = height, pad = { l: 38, r: 8, t: 8, b: 14 };
@@ -470,7 +501,7 @@ function waitForReboot(name) {
 }
 
 function twoStepSection() {
-  const box = h('div', { style: { marginTop: '16px', paddingTop: '12px', borderTop: '1px solid var(--border, #ddd)' } });
+  const box = h('div', { style: { marginTop: '16px', paddingTop: '12px', borderTop: '1px solid var(--line)' } });
   const paint = () => {
     const on = state.user.totp;
     const btn = h('button', { class: on ? 'danger' : 'primary' }, on ? 'Turn off two-step verification' : 'Set up two-step verification');
@@ -694,6 +725,8 @@ function pageServices() {
 function pagePackages() {
   const isAdmin = state.user.role === 'admin';
   const box = h('div', { class: 'card' }), banner = h('div', {});
+  const strip = h('div', { class: 'strip hidden' }), seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' });
+  let onlySec = false;
   const search = h('input', { class: 'grow', placeholder: 'Filter packages…', oninput: () => draw() });
   const sort = { key: 'name', dir: 'asc', onSort(k) { sort.dir = sort.key === k && sort.dir === 'asc' ? 'desc' : 'asc'; sort.key = k; draw(); } };
   let data = null;
@@ -722,15 +755,26 @@ function pagePackages() {
     if (data.rebootRequired) banner.append(h('div', { class: 'alert' }, '⚠ A reboot is recommended (core packages were updated since boot). ', isAdmin && (currentServer() || {}).kind === 'ssh' ? h('button', { class: 'sm danger', cmd: 'systemctl reboot   # after you type the server name to confirm', onclick: rebootDialog }, 'Reboot server…') : null));
     if (data.error) { box.replaceChildren(h('div', { class: 'notice' }, data.error)); return; }
     secBtn.disabled = !data.securityCount; allBtn.disabled = !data.updates.length;
-    box.replaceChildren(h('h2', {}, `${data.updates.length} update${data.updates.length === 1 ? '' : 's'} available`, h('span', { class: 'muted' }, `${data.securityCount} security`)),
-      dataTable({
-        columns: [
-          { key: 'name', label: 'Package' }, { key: 'version', label: 'New version' }, { key: 'arch', label: 'Arch' }, { key: 'repo', label: 'Repo' },
-          { key: 'security', label: 'Security', render: (u) => u.security ? h('span', { class: 'badge ' + (['Critical', 'Important'].includes(u.security) ? 'bad' : 'warn'), title: u.advisory }, u.security) : '–' },
-        ],
-        rows: data.updates, sort, filterText: search.value, empty: 'System is up to date 🎉',
-        rowActions: isAdmin ? (u) => h('button', { class: 'sm', cmd: `dnf -y upgrade ${u.name}`, onclick: () => run({ packages: [u.name] }, `Update ${u.name}`) }, 'Update') : null,
-      }));
+    const n = data.updates.length;
+    if (n) {
+      strip.className = 'strip';
+      strip.replaceChildren(h('span', { class: 'label' }, `${n} update${n === 1 ? '' : 's'} available`), h('span', { class: 'muted' }, data.securityCount ? `${data.securityCount} security` : 'no security fixes'), h('span', { class: 'grow' }),
+        isAdmin ? secBtn : null, isAdmin ? allBtn : null);
+    } else strip.className = 'strip hidden';
+    const shown = onlySec ? data.updates.filter((u) => u.security) : data.updates;
+    seg.replaceChildren(...[[false, 'All', n], [true, 'Security', data.securityCount]].map(([val, label, count]) =>
+      h('button', { class: onlySec === val ? 'active' : '', 'aria-pressed': String(onlySec === val), onclick: () => { onlySec = val; draw(); } }, label, h('span', { class: 'cnt' }, count))));
+    seg.style.display = n ? '' : 'none';
+    box.replaceChildren(dataTable({
+      columns: [
+        { key: 'name', label: 'Package' },
+        { key: 'security', label: 'Security', render: (u) => (u.security ? h('span', { class: 'badge ' + (['Critical', 'Important'].includes(u.security) ? 'bad' : 'warn'), title: u.advisory }, u.security) : h('span', { class: 'muted' }, '–')) },
+        { key: 'version', label: 'New version', render: (u) => h('span', {}, u.version, u.arch ? h('span', { class: 'muted' }, ` · ${u.arch}`) : null) },
+        { key: 'repo', label: 'Repo' },
+      ],
+      rows: shown, sort, filterText: search.value, empty: onlySec ? 'No security updates 🎉' : 'System is up to date 🎉',
+      rowActions: isAdmin ? (u) => h('button', { class: 'sm', cmd: `dnf -y upgrade ${u.name}`, onclick: () => run({ packages: [u.name] }, `Update ${u.name}`) }, 'Update') : null,
+    }));
   }
   async function load(force) {
     box.replaceChildren(h('div', { class: 'empty' }, force ? 'Refreshing repository metadata…' : 'Checking for updates…'));
@@ -741,8 +785,8 @@ function pagePackages() {
     } catch (e) { box.replaceChildren(h('div', { class: 'notice' }, e.message)); }
   }
   load(false);
-  return h('div', {}, pageHeader('System updates', 'dnf updates for Amazon Linux 2023', refresh, isAdmin ? secBtn : null, isAdmin ? allBtn : null),
-    banner, h('div', { class: 'toolbar' }, search), box);
+  return h('div', {}, pageHeader('System updates', `dnf updates on ${(currentServer() || {}).name || 'this server'}`, refresh),
+    banner, strip, h('div', { class: 'toolbar' }, seg, search), box);
 }
 
 // ---------------------------------------------------------------- links to published container ports
@@ -1695,31 +1739,31 @@ function editServerDialog(sv) {
 }
 
 function pageServers() {
-  const box = h('div', { class: 'card' });
+  const box = h('div', {});
   async function load() {
     await loadServers();
     const rows = state.servers.filter((x) => x.kind === 'ssh');
-    box.replaceChildren(rows.length ? dataTable({
-      columns: [
-        { key: 'name', label: 'Name' },
-        { key: 'host', label: 'Connection', render: (x) => `${x.username}@${x.host}:${x.port}` },
-        { key: 'status', label: 'Status', render: statusBadge },
-        { key: 'keyType', label: 'SSH key', render: (x) => h('span', { title: x.keyComment || '' }, `${x.keyType} · ${x.keyFingerprint.slice(0, 22)}…`) },
-        { key: 'hostKey', label: 'Host key', render: (x) => h('span', { class: 'mono', title: x.hostKey }, x.hostKey.slice(0, 22) + '…') },
-        { key: 'useSudo', label: 'sudo', render: (x) => (x.useSudo ? 'yes' : 'no') },
-      ],
-      rows, empty: '',
-      rowActions: (x) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
-        h('button', { class: 'sm primary', onclick: () => { selectServer(x.id); location.hash = '#/dashboard'; } }, 'Open'),
-        (() => { const b = h('button', { class: 'sm', cmd: `ssh ${x.username}@${x.host} -p ${x.port} true   # opens an SSH connection and measures the delay` }, 'Test'); b.onclick = act(b, async () => { const r = await api('/api/servers/test', { method: 'POST', body: { id: x.id } }); toast(`${x.name}: OK in ${r.latencyMs} ms — ${r.os || 'Linux'}, user ${r.user}, sudo ${r.sudo ? 'available' : 'NOT available'}`, !r.sudo); load().then(render); }); return b; })(),
-        h('button', { class: 'sm', cmd: 'panel: edit the saved connection details', onclick: () => editServerDialog(x) }, 'Edit'),
-        h('button', { class: 'sm danger', cmd: 'panel: forgets this server and its stored key. Nothing is changed on the server itself.', onclick: async () => { if (await confirmDialog('Remove server?', `${x.name} will be removed from the panel and its stored SSH key deleted. The server itself is not touched.`, 'Remove')) try { await api('/api/servers?id=' + encodeURIComponent(x.id), { method: 'DELETE' }); await loadServers(); render(); } catch (e) { fail(e); } } }, 'Remove')),
-    }) : h('div', { class: 'empty' }, 'No servers yet. Add one to get started.'));
+    if (!rows.length) { box.replaceChildren(h('div', { class: 'card empty' }, 'No servers yet. Add one to get started.')); return; }
+    box.replaceChildren(h('div', { class: 'items' }, rows.map((x) => {
+      const test = h('button', { class: 'sm', cmd: `ssh ${x.username}@${x.host} -p ${x.port} true   # opens an SSH connection and measures the delay` }, 'Test');
+      test.onclick = act(test, async () => { const r = await api('/api/servers/test', { method: 'POST', body: { id: x.id } }); toast(`${x.name}: OK in ${r.latencyMs} ms — ${r.os || 'Linux'}, user ${r.user}, sudo ${r.sudo ? 'available' : 'NOT available'}`, !r.sudo); load().then(render); });
+      return itemCard({
+        title: x.name, badge: statusBadge(x), sub: h('span', { class: 'mono' }, `${x.username}@${x.host}:${x.port}`),
+        meta: [['SSH key', h('span', { title: x.keyComment || '' }, `${x.keyType} · ${x.keyFingerprint.slice(0, 22)}…`)], ['Host key', h('span', { class: 'mono', title: x.hostKey }, x.hostKey.slice(0, 22) + '…')], ['sudo', x.useSudo ? 'yes' : 'no']],
+        actions: [
+          h('button', { class: 'sm primary', onclick: () => { selectServer(x.id); location.hash = '#/dashboard'; } }, 'Open'), test,
+          h('button', { class: 'sm', cmd: 'panel: edit the saved connection details', onclick: () => editServerDialog(x) }, 'Edit'),
+          actionMenu([{ label: 'Remove server…', cls: 'danger', cmd: 'panel: forgets this server and its stored key. Nothing is changed on the server itself.', onclick: async () => {
+            if (await confirmDialog('Remove server?', `${x.name} will be removed from the panel and its stored SSH key deleted. The server itself is not touched.`, 'Remove')) try { await api('/api/servers?id=' + encodeURIComponent(x.id), { method: 'DELETE' }); await loadServers(); render(); } catch (e) { fail(e); }
+          } }]),
+        ],
+      });
+    })));
   }
   load().catch(fail);
   const vaultNote = state.features.vault === 'env' ? 'SSH keys are encrypted with PANEL_SECRET.' : 'SSH keys are encrypted with a key stored in the panel’s data directory. Set PANEL_SECRET to keep that key off disk.';
-  return h('div', {}, pageHeader('Servers', 'Machines this panel manages over SSH', h('button', { class: 'primary', onclick: addServerDialog }, 'Add server')),
-    h('div', { class: 'notice', style: { marginBottom: '12px' } }, vaultNote, ' Private keys are never shown again after upload.'), box);
+  return h('div', {}, pageHeader('Servers', 'Machines this panel manages over SSH', h('button', { class: 'primary', onclick: addServerDialog }, 'Add server')), box,
+    h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '14px' } }, `${vaultNote} Private keys are never shown again after upload.`));
 }
 
 // ---------------------------------------------------------------- users

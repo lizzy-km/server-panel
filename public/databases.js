@@ -9,17 +9,18 @@ function pageDatabases() {
   const root = h('div', {});
   const body = h('div', {});
   let engine = sessionStorage.getItem('db.engine') || 'mysql';
+  let subTab = sessionStorage.getItem('db.sub') || 'dbs';
   let status = null;
   root.append(pageHeader('Databases', `MariaDB and PostgreSQL on ${(currentServer() || {}).name || 'this server'}. No SQL needed.`), body);
 
-  const tabs = () => h('div', { class: 'tabs', style: { marginBottom: '12px' } }, (status ? status.engines : []).map((e) =>
-    h('button', { class: e.engine === engine ? 'primary' : '', onclick: () => { engine = e.engine; try { sessionStorage.setItem('db.engine', engine); } catch { /* ignore */ } paint(); } },
-      e.label, ' ', e.running ? h('span', { class: 'badge ok' }, 'running') : e.installed ? h('span', { class: 'badge warn' }, 'stopped') : h('span', { class: 'badge' }, 'not installed'))));
+  const engineTabs = () => h('div', { class: 'seg', role: 'group', 'aria-label': 'Database engine', style: { marginBottom: '12px' } }, (status ? status.engines : []).map((e) =>
+    h('button', { 'aria-pressed': String(e.engine === engine), class: e.engine === engine ? 'active' : '', title: e.running ? 'running' : e.installed ? 'installed but stopped' : 'not installed', onclick: () => { engine = e.engine; try { sessionStorage.setItem('db.engine', engine); } catch { /* ignore */ } paint(); } },
+      e.label, h('span', { class: 'sdot ' + (e.running ? 'ok' : e.installed ? 'warn' : ''), 'aria-hidden': 'true' }), h('span', { class: 'cnt' }, e.running ? 'running' : e.installed ? 'stopped' : 'not installed'))));
 
   async function paint() {
     if (!status) status = await api('/api/db/status');
     const e = status.engines.find((x) => x.engine === engine);
-    body.replaceChildren(tabs());
+    body.replaceChildren(engineTabs());
     if (!status.sudo) body.append(h('div', { class: 'alert warn' }, 'The SSH user has no passwordless sudo, so database management is limited. Use ec2-user or another user that can run sudo without a password.'));
     if (!e.installed) return body.append(installCard(e));
     if (!e.running) return body.append(h('div', { class: 'card' }, h('h2', {}, `${e.label} is installed but not running`),
@@ -45,7 +46,7 @@ function pageDatabases() {
     const reload = () => { status = null; paint().catch(fail); };
     const create = h('button', { class: 'primary', cmd: 'panel: opens the form. Nothing runs until you press Create.', onclick: () => createDialog(engine, reload) }, 'New database');
     const imp = null;
-    box.replaceChildren(
+    const dbCard = (
       h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `Databases (${ov.databases.length})`), create),
         dataTable({
           columns: [
@@ -56,10 +57,13 @@ function pageDatabases() {
           rows: ov.databases, empty: 'No databases yet.',
           rowActions: (x) => (x.system ? null : h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
             h('button', { class: 'sm', cmd: `${dumpTip(engine, x.name)}\ngzip -t <that file>   # checks it is readable`, onclick: () => exportDialog(engine, x.name) }, 'Export'),
-            h('button', { class: 'sm', cmd: `panel: opens the import form (the current contents are exported first)`, onclick: () => importDialog(engine, x.name, reload) }, 'Import'),
             h('button', { class: 'sm', cmd: 'panel: opens the form that writes DB_HOST, DB_DATABASE, DB_USERNAME, DB_PASSWORD into an app’s .env', onclick: () => useInAppDialog(engine, x.name, ov.users) }, 'Use in app'),
-            h('button', { class: 'sm danger', cmd: engine === 'mysql' ? sqlCmd(engine, `DROP DATABASE \`${x.name}\`;`) : sqlCmd(engine, `DROP DATABASE "${x.name}" WITH (FORCE);`), onclick: () => dropDb(engine, x.name, reload) }, 'Drop'))),
-        })),
+            actionMenu([
+              { label: 'Import…', cmd: 'panel: opens the import form (the current contents are exported first)', onclick: () => importDialog(engine, x.name, reload) },
+              { label: 'Drop database…', cls: 'danger', cmd: engine === 'mysql' ? sqlCmd(engine, `DROP DATABASE \`${x.name}\`;`) : sqlCmd(engine, `DROP DATABASE "${x.name}" WITH (FORCE);`), onclick: () => dropDb(engine, x.name, reload) },
+            ]))),
+        })));
+    const userCard = (
       h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `Users (${ov.users.length})`), h('button', { cmd: 'panel: opens the form. Nothing runs until you press Create user.', onclick: () => userDialog(engine, ov, reload) }, 'New user')),
         dataTable({
           columns: [
@@ -70,10 +74,15 @@ function pageDatabases() {
           rows: ov.users, empty: 'No users.',
           rowActions: (x) => (x.system ? null : h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
             h('button', { class: 'sm', cmd: engine === 'mysql' ? 'panel: pick databases. Runs GRANT ALL PRIVILEGES ON <db>.* TO / REVOKE ALL PRIVILEGES ON <db>.* FROM this user' : 'panel: pick databases. Runs GRANT ALL ON DATABASE <db> TO / REVOKE ... FROM this user', onclick: () => accessDialog(engine, x, ov.databases, reload) }, 'Access'),
-            h('button', { class: 'sm', cmd: engine === 'mysql' ? sqlCmd(engine, `ALTER USER '${x.name}'@'localhost' IDENTIFIED BY '<generated password>';`) : sqlCmd(engine, `ALTER ROLE "${x.name}" WITH PASSWORD '<generated password>';`), onclick: () => resetPw(engine, x.name) }, 'New password'),
-            h('button', { class: 'sm danger', cmd: engine === 'mysql' ? sqlCmd(engine, `DROP USER '${x.name}'@'localhost';`) : sqlCmd(engine, `DROP OWNED BY "${x.name}"; DROP ROLE "${x.name}";`), onclick: () => dropUser(engine, x.name, reload) }, 'Delete'))),
-        })),
-      exportsNote(imp));
+            actionMenu([
+              { label: 'New password…', cmd: engine === 'mysql' ? sqlCmd(engine, `ALTER USER '${x.name}'@'localhost' IDENTIFIED BY '<generated password>';`) : sqlCmd(engine, `ALTER ROLE "${x.name}" WITH PASSWORD '<generated password>';`), onclick: () => resetPw(engine, x.name) },
+              { label: 'Delete user…', cls: 'danger', cmd: engine === 'mysql' ? sqlCmd(engine, `DROP USER '${x.name}'@'localhost';`) : sqlCmd(engine, `DROP OWNED BY "${x.name}"; DROP ROLE "${x.name}";`), onclick: () => dropUser(engine, x.name, reload) },
+            ]))),
+        })));
+    box.replaceChildren(tabs([
+      { id: 'dbs', label: `Databases (${ov.databases.length})`, render: () => dbCard },
+      { id: 'users', label: `Users (${ov.users.length})`, render: () => userCard },
+    ], subTab, (id) => { subTab = id; try { sessionStorage.setItem('db.sub', id); } catch { /* ignore */ } }), exportsNote(imp));
   }
   const exportsNote = () => h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Exports are compressed .sql.gz files saved on the server (the five newest per database are kept) and can be downloaded. Importing replaces the database, but the panel saves the previous contents first and restores them automatically if the import fails.');
 
