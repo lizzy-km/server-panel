@@ -63,7 +63,7 @@ async function dockerOverview(host) {
     available: true,
     containers: jsonLines(ps.stdout).map((c) => {
       const s = statMap[c.ID] || {};
-      return { id: c.ID, name: c.Names, image: c.Image, state: c.State, status: c.Status, ports: c.Ports, created: c.RunningFor, cpu: s.CPUPerc || '', mem: s.MemUsage || '' };
+      return { id: c.ID, name: c.Names, image: c.Image, state: c.State, status: c.Status, ports: c.Ports, created: c.RunningFor, cpu: s.CPUPerc || '', mem: s.MemUsage || '', net: s.NetIO || '', pids: s.PIDs || '' };
     }),
     images: jsonLines(images.stdout).map((i) => ({ id: i.ID, repo: i.Repository, tag: i.Tag, size: i.Size, created: i.CreatedSince })),
   };
@@ -244,6 +244,55 @@ async function dockerNetworkAction(host, spec) {
     return { ok: true };
   }
   throw httpError(400, 'Invalid action');
+}
+
+// ---- live stats and exec shell ----
+const EXEC_USER_RE = /^([a-zA-Z0-9_.-]{1,64}|\d{1,10})(:([a-zA-Z0-9_.-]{1,64}|\d{1,10}))?$/;
+const WORKDIR_RE = /^\/[^\0\r\n]{0,500}$/;
+const num = (v) => { const n = parseFloat(String(v || '').replace('%', '')); return Number.isFinite(n) ? n : 0; };
+
+async function dockerStats(host, id, { withTop = false } = {}) {
+  if (!DOCKER_ID_RE.test(id)) throw httpError(400, 'Invalid container id');
+  const [st, top] = await Promise.all([
+    host.runPriv('docker', ['stats', '--no-stream', '--format', '{{json .}}', id], { timeout: 20000 }),
+    withTop ? host.runPriv('docker', ['top', id], { timeout: 15000 }) : Promise.resolve(null),
+  ]);
+  if (!st.ok) throw httpError(400, (st.stderr || 'docker failed').trim().slice(-500));
+  const o = jsonLines(st.stdout)[0];
+  if (!o) throw httpError(400, 'No statistics (is the container running?)');
+  return {
+    name: o.Name, cpu: num(o.CPUPerc), memUsage: o.MemUsage || '', memPercent: num(o.MemPerc), netIO: o.NetIO || '', blockIO: o.BlockIO || '', pids: Number(o.PIDs) || 0,
+    top: top && top.ok ? top.stdout.slice(0, 100_000) : '',
+  };
+}
+
+const CWD_MARK = '@@CWD:';
+/** Run one command inside a running container (no TTY). The working directory is read back so `cd` carries over to the next call. */
+async function dockerExec(host, spec) {
+  const id = String(spec.id || '');
+  if (!DOCKER_ID_RE.test(id)) throw httpError(400, 'Invalid container id');
+  const command = spec.command;
+  if (typeof command !== 'string' || !command.trim() || command.length > 10000) throw httpError(400, 'Invalid command');
+  const shell = String(spec.shell || 'sh');
+  if (!['sh', 'bash'].includes(shell)) throw httpError(400, 'Shell must be sh or bash');
+  const user = String(spec.user || '').trim();
+  if (user && !EXEC_USER_RE.test(user)) throw httpError(400, 'Invalid user (name, uid, or name:group)');
+  const workdir = String(spec.workdir || '').trim();
+  if (workdir && !WORKDIR_RE.test(workdir)) throw httpError(400, 'Invalid working directory');
+  const limit = Math.min(Math.max(Number(spec.timeoutMs) || 30000, 1000), 120000);
+  const started = Date.now();
+  // the EXIT trap prints the folder even when the command itself calls `exit`; the shell keeps the command's own exit status
+  const wrapper = `exec 2>&1; trap 'printf "\\n${CWD_MARK}%s\\n" "$PWD"' EXIT; eval "$1"`;
+  const args = ['exec', ...(user ? ['-u', user] : []), ...(workdir ? ['-w', workdir] : []), id, shell, '-c', wrapper, shell, command];
+  const r = await host.runPriv('docker', args, { timeout: limit, maxBuffer: 512 * 1024 });
+  const out = r.stdout || '';
+  const i = out.lastIndexOf('\n' + CWD_MARK);
+  if (i < 0) {
+    if (r.timedOut || Date.now() - started >= limit - 200) return { output: out, code: null, cwd: workdir || '', ms: Date.now() - started, timedOut: true };
+    if (r.stderr.trim()) throw httpError(400, r.stderr.trim().slice(-500)); // docker itself failed (not running, no such container, ...)
+    return { output: out, code: r.code, cwd: workdir, ms: Date.now() - started, timedOut: false }; // e.g. the command replaced the shell with `exec`
+  }
+  return { output: out.slice(0, i), cwd: out.slice(i + 1 + CWD_MARK.length).trim(), code: r.code, ms: Date.now() - started, timedOut: !!r.timedOut };
 }
 
 // ======================= Files =======================
@@ -459,7 +508,7 @@ async function writeCrontab(host, content) {
 
 module.exports = {
   listServices, serviceAction, serviceStatus, parseUnits, UNIT_RE,
-  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerNetworks, dockerInspect, dockerVolumeAction, dockerNetworkAction,
+  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerNetworks, dockerStats, dockerExec, dockerInspect, dockerVolumeAction, dockerNetworkAction,
   FileManager, LogReader, filterLines,
   readCrontab, writeCrontab, validateCrontab,
 };

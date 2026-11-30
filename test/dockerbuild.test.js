@@ -67,3 +67,41 @@ test('docker volumes / networks: names and subnets are validated, built-ins are 
   await assert.rejects(ops.dockerInspect(host, 'container', 'x'), (e) => e.status === 400);
   await assert.rejects(ops.dockerInspect(host, 'volume', '--format'), (e) => e.status === 400);
 });
+
+test('docker exec: input is validated and the working directory marker is stripped from the output', async () => {
+  const calls = [];
+  const host = { runPriv: async (cmd, args) => { calls.push(args); return { ok: true, code: 3, stdout: 'hello\n\n@@CWD:/app\n', stderr: '' }; } };
+  const r = await ops.dockerExec(host, { id: 'web', command: 'echo hello; exit 3', user: 'www-data:www', workdir: '/srv', shell: 'bash' });
+  assert.equal(r.output, 'hello\n');
+  assert.equal(r.cwd, '/app');
+  assert.equal(r.code, 3);
+  const a = calls[0];
+  assert.deepEqual(a.slice(0, 7), ['exec', '-u', 'www-data:www', '-w', '/srv', 'web', 'bash']);
+  assert.equal(a[a.length - 1], 'echo hello; exit 3', 'the command is its own argument, never spliced into the wrapper');
+  for (const bad of [
+    { id: '--privileged', command: 'ls' }, { id: 'a b', command: 'ls' }, { id: 'web', command: '' }, { id: 'web', command: 'x'.repeat(10001) },
+    { id: 'web', command: 'ls', shell: 'zsh' }, { id: 'web', command: 'ls', user: '-u root' }, { id: 'web', command: 'ls', user: 'a;id' },
+    { id: 'web', command: 'ls', workdir: 'relative' }, { id: 'web', command: 'ls', workdir: '/a\nb' },
+  ]) await assert.rejects(ops.dockerExec(host, bad), (e) => e.status === 400, JSON.stringify(bad));
+  assert.equal(calls.length, 1, 'rejected input never reached docker');
+  const failing = { runPriv: async () => ({ ok: false, code: 1, stdout: '', stderr: 'Error response from daemon: container is not running' }) };
+  await assert.rejects(ops.dockerExec(failing, { id: 'web', command: 'ls' }), (e) => e.status === 400 && /not running/.test(e.message));
+});
+
+test('docker stats: one parsed sample, processes only when asked', async () => {
+  const calls = [];
+  const host = { runPriv: async (cmd, args) => { calls.push(args[0]); return args[0] === 'stats'
+    ? { ok: true, stdout: '{"Name":"web","CPUPerc":"1.50%","MemUsage":"10MiB / 1GiB","MemPerc":"0.98%","NetIO":"1kB / 2kB","BlockIO":"0B / 0B","PIDs":"4"}\n', stderr: '' }
+    : { ok: true, stdout: 'UID PID CMD\nroot 1 sleep\n', stderr: '' }; } };
+  const a = await ops.dockerStats(host, 'web');
+  assert.deepEqual([a.cpu, a.memPercent, a.pids, a.top], [1.5, 0.98, 4, '']);
+  const b = await ops.dockerStats(host, 'web', { withTop: true });
+  assert.match(b.top, /sleep/);
+  await assert.rejects(ops.dockerStats(host, '--all'), (e) => e.status === 400);
+});
+
+test('docker exec: output without the folder marker (command used exec) is still returned', async () => {
+  const host = { runPriv: async () => ({ ok: true, code: 0, stdout: 'replaced\n', stderr: '' }) };
+  const r = await ops.dockerExec(host, { id: 'web', command: 'exec echo replaced', workdir: '/srv' });
+  assert.deepEqual([r.output, r.cwd, r.code], ['replaced\n', '/srv', 0]);
+});
