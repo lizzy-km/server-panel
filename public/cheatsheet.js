@@ -289,7 +289,10 @@ function pageCheatSheet() {
   const search = h('input', { class: 'grow', placeholder: 'Search commands, e.g. nginx, disk, permission, restart…', 'aria-label': 'Search the cheat sheet', autofocus: true });
   const onlyPanel = h('input', { type: 'checkbox' });
   const body = h('div', {});
-  const nav = h('div', { class: 'chips', style: { margin: '10px 0 14px' } });
+  const nav = h('div', { class: 'pills', style: { margin: '10px 0 14px' } });
+  let cat = 'all';
+  try { cat = sessionStorage.getItem('cheat.cat') || CHEATS[0].id; } catch { cat = CHEATS[0].id; }
+  if (cat !== 'all' && !CHEATS.some((x) => x.id === cat)) cat = CHEATS[0].id;
   const flagsOf = (f) => String(f || '').split(',');
 
   const copy = async (text) => { try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { toast('Select the command and press Ctrl+C', true); } };
@@ -298,16 +301,19 @@ function pageCheatSheet() {
   function draw() {
     const q = search.value.trim().toLowerCase();
     const sections = CHEATS.map((sec) => ({ ...sec, items: sec.items.filter(([c, d, f]) => (!q || `${c} ${d} ${sec.title}`.toLowerCase().includes(q)) && (!onlyPanel.checked || flagsOf(f).some((x) => x.startsWith('p:')))) })).filter((s) => s.items.length);
-    nav.replaceChildren(...sections.map((s) => h('a', { class: 'chip', href: `#/cheatsheet`, onclick: (e) => { e.preventDefault(); const el = document.getElementById(`cs-${s.id}`); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, `${s.icon} ${s.title}`)));
-    const total = sections.reduce((n, s) => n + s.items.length, 0);
+    // category pills: one category at a time; while searching, matches from every category are shown
+    const shown = q ? sections : sections.filter((x) => cat === 'all' || x.id === cat);
+    nav.replaceChildren(...[{ id: 'all', title: 'All', n: sections.reduce((n, x) => n + x.items.length, 0) }, ...sections.map((x) => ({ id: x.id, title: x.title, n: x.items.length }))].map((x) =>
+      h('button', { class: 'pill' + (!q && cat === x.id ? ' active' : ''), 'aria-pressed': String(!q && cat === x.id), disabled: !!q, onclick: () => { cat = x.id; try { sessionStorage.setItem('cheat.cat', cat); } catch { /* ignore */ } draw(); } }, x.title, h('span', { class: 'cnt' }, x.n))));
+    const total = shown.reduce((n, s) => n + s.items.length, 0);
     body.replaceChildren(h('div', { class: 'muted', style: { marginBottom: '8px' } }, `${total} command${total === 1 ? '' : 's'}`),
-      ...sections.map((sec) => h('div', { class: 'card', id: `cs-${sec.id}`, style: { marginBottom: '14px' } }, h('h2', {}, `${sec.icon} ${sec.title}`),
+      ...shown.map((sec) => h('div', { class: 'card', id: `cs-${sec.id}`, style: { marginBottom: '14px' } }, h('h2', {}, `${sec.icon} ${sec.title}`),
         ...sec.items.map(([cmd, desc, f]) => {
           const fl = flagsOf(f); const page = (fl.find((x) => x.startsWith('p:')) || '').slice(2); const danger = fl.includes('d');
           const isNote = cmd.startsWith('#') || cmd.startsWith('/') || cmd.startsWith('data/');
           return h('div', { class: 'cs-row' },
             h('div', { class: 'cs-cmd' }, h('code', { class: 'mono' }, cmd)),
-            h('div', { class: 'cs-desc' }, desc, danger ? h('span', { class: 'badge crit', style: { marginLeft: '6px' } }, 'careful') : null,
+            h('div', { class: 'cs-desc' }, desc, danger ? h('span', { class: 'badge warn', style: { marginLeft: '6px' } }, 'careful') : null,
               page ? h('a', { href: `#/${page === 'deploy' ? 'deploy' : page}`, class: 'badge ok', style: { marginLeft: '6px', textDecoration: 'none' }, title: 'The panel has a button for this' }, `panel: ${page}`) : null),
             isNote ? null : h('div', { class: 'cs-actions' }, h('button', { class: 'sm', onclick: () => copy(cmd) }, 'Copy'),
               state.user.role === 'admin' && state.features && state.features.exec && !/<|\.\.\./.test(cmd) && !danger && !/(\btail -f|journalctl .* -f\b|\bless\b|\bnano\b|\btop\b|docker exec -it|crontab -e|docker logs .* -f|ssh |scp |reboot)/.test(cmd) ? h('button', { class: 'sm', cmd: `panel: opens the Terminal page with this command filled in (you press Run)`, onclick: () => tryIt(cmd) }, 'Try') : null));
