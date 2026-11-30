@@ -641,9 +641,11 @@ function pageServices() {
   const isAdmin = state.user.role === 'admin';
   const holder = h('div', { class: 'card' });
   const search = h('input', { class: 'grow', placeholder: 'Filter services…', oninput: () => draw() });
-  const only = h('select', { onchange: () => draw() }, [['all', 'All'], ['active', 'Active'], ['failed', 'Failed'], ['inactive', 'Inactive']].map(([v, l]) => h('option', { value: v }, l)));
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' });
+  const strip = h('div', { class: 'strip bad hidden', role: 'alert' });
   const sort = { key: 'unit', dir: 'asc', onSort(k) { sort.dir = sort.key === k && sort.dir === 'asc' ? 'desc' : 'asc'; sort.key = k; draw(); } };
-  let list = [];
+  let list = []; let filter = 'all';
+  const matches = (u, f) => f === 'all' || (f === 'inactive' ? u.active === 'inactive' : u.active === f);
   async function act_(unit, action) {
     if (['stop', 'disable', 'restart'].includes(action) && !(await confirmDialog(`${action[0].toUpperCase()}${action.slice(1)} ${unit}?`, 'This affects the running system.', action))) return;
     try { await api('/api/services/action', { method: 'POST', body: { unit, action } }); toast(`${action} ${unit}: ok`); load(); } catch (e) { fail(e); }
@@ -651,29 +653,41 @@ function pageServices() {
   async function showStatus(unit) {
     try { const r = await api('/api/services/status?unit=' + encodeURIComponent(unit)); modal(unit, h('pre', { class: 'out' }, r.output), { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] }); } catch (e) { fail(e); }
   }
+  function drawSeg() {
+    const n = (f) => list.filter((u) => matches(u, f)).length;
+    seg.replaceChildren(...[['all', 'All'], ['active', 'Active'], ['failed', 'Failed'], ['inactive', 'Inactive']].map(([id, label]) =>
+      h('button', { class: (filter === id ? 'active ' : '') + (id === 'failed' && n('failed') ? 'has-failed' : ''), 'aria-pressed': String(filter === id), onclick: () => { filter = id; drawSeg(); draw(); } }, label, h('span', { class: 'cnt' }, n(id)))));
+    const failed = list.filter((u) => u.active === 'failed');
+    if (failed.length && filter !== 'failed') {
+      strip.className = 'strip bad';
+      strip.replaceChildren(h('span', { class: 'grow' }, `${failed.length} service${failed.length === 1 ? ' has' : 's have'} failed: `, h('b', {}, failed.slice(0, 4).map((u) => u.unit.replace(/\.service$/, '')).join(', ') + (failed.length > 4 ? ` and ${failed.length - 4} more` : ''))),
+        h('button', { class: 'sm', onclick: () => { filter = 'failed'; drawSeg(); draw(); } }, 'Show'));
+    } else strip.className = 'strip bad hidden';
+  }
   function draw() {
-    const f = only.value;
-    const rows = list.filter((u) => f === 'all' || (f === 'inactive' ? u.active === 'inactive' : u.active === f));
+    const rows = list.filter((u) => matches(u, filter));
     holder.replaceChildren(dataTable({
       columns: [
-        { key: 'unit', label: 'Unit', render: (r) => h('a', { href: '#', onclick: (e) => { e.preventDefault(); showStatus(r.unit); } }, r.unit) },
+        { key: 'unit', label: 'Unit', render: (r) => h('a', { href: '#', title: 'Show systemctl status', onclick: (e) => { e.preventDefault(); showStatus(r.unit); } }, r.unit) },
         { key: 'active', label: 'State', render: (r) => h('span', { class: 'badge ' + (r.active === 'active' ? 'ok' : r.active === 'failed' ? 'bad' : '') }, `${r.active} (${r.sub})`) },
-        { key: 'enabled', label: 'Boot' }, { key: 'description', label: 'Description', wrap: true },
+        { key: 'enabled', label: 'Starts at boot', render: (r) => (isAdmin && ['enabled', 'disabled'].includes(r.enabled)
+          ? h('button', { class: 'sm', title: r.enabled === 'enabled' ? 'Click to stop it starting at boot' : 'Click to start it at boot', cmd: `systemctl ${r.enabled === 'enabled' ? 'disable' : 'enable'} ${r.unit}   # ${r.enabled === 'enabled' ? 'no longer starts at boot' : 'starts at boot'}`, onclick: () => act_(r.unit, r.enabled === 'enabled' ? 'disable' : 'enable') }, r.enabled === 'enabled' ? '✓ enabled' : 'disabled')
+          : r.enabled) },
+        { key: 'description', label: 'Description', wrap: true },
       ],
       rows, sort, filterText: search.value, empty: 'No matching services',
       rowActions: isAdmin ? (r) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
-        r.active === 'active' ? h('button', { class: 'sm', cmd: `systemctl restart ${r.unit}`, onclick: () => act_(r.unit, 'restart') }, 'Restart') : h('button', { class: 'sm', cmd: `systemctl start ${r.unit}`, onclick: () => act_(r.unit, 'start') }, 'Start'),
-        r.active === 'active' ? h('button', { class: 'sm danger', cmd: `systemctl stop ${r.unit}`, onclick: () => act_(r.unit, 'stop') }, 'Stop') : null,
-        h('button', { class: 'sm', cmd: `systemctl ${r.enabled === 'enabled' ? 'disable' : 'enable'} ${r.unit}   # ${r.enabled === 'enabled' ? 'no longer starts at boot' : 'starts at boot'}`, onclick: () => act_(r.unit, r.enabled === 'enabled' ? 'disable' : 'enable') }, r.enabled === 'enabled' ? 'Disable' : 'Enable')) : null,
+        r.active === 'active' ? h('button', { class: 'sm', cmd: `systemctl restart ${r.unit}`, onclick: () => act_(r.unit, 'restart') }, 'Restart') : h('button', { class: 'sm primary', cmd: `systemctl start ${r.unit}`, onclick: () => act_(r.unit, 'start') }, 'Start'),
+        r.active === 'active' ? h('button', { class: 'sm danger', cmd: `systemctl stop ${r.unit}`, onclick: () => act_(r.unit, 'stop') }, 'Stop') : null) : undefined,
     }));
   }
   async function load() {
     const r = await api('/api/services');
-    if (!r.available) { holder.replaceChildren(h('div', { class: 'notice' }, `systemd is not available on this host. ${r.error || ''}`)); return; }
-    list = r.list; draw();
+    if (!r.available) { holder.replaceChildren(h('div', { class: 'notice' }, `systemd is not available on this host. ${r.error || ''}`)); seg.replaceChildren(); return; }
+    list = r.list; drawSeg(); draw();
   }
   poll(load, 10000);
-  return h('div', {}, pageHeader('Services', 'systemd units'), h('div', { class: 'toolbar' }, search, only), holder);
+  return h('div', {}, pageHeader('Services', `systemd units on ${(currentServer() || {}).name || 'this server'}`), strip, h('div', { class: 'toolbar' }, seg, search), holder);
 }
 
 // ---------------------------------------------------------------- packages (dnf)
