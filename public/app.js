@@ -658,6 +658,7 @@ function pagePackages() {
 function pageDocker() {
   const isAdmin = state.user.role === 'admin';
   const cBox = h('div', { class: 'card' }), iBox = h('div', { class: 'card', style: { marginTop: '14px' } });
+  const vBox = h('div', { class: 'card', style: { marginTop: '14px' } }), nBox = h('div', { class: 'card', style: { marginTop: '14px' } });
   async function dact(id, action) {
     if (['stop', 'kill', 'rm', 'restart'].includes(action) && !(await confirmDialog(`${action} container?`, id, action))) return;
     try { await api('/api/docker/action', { method: 'POST', body: { id, action } }); toast(`${action}: ok`); load(); } catch (e) { fail(e); }
@@ -715,6 +716,29 @@ function pageDocker() {
     if (!(await confirmDialog('Remove image?', ref, 'Remove'))) return;
     try { await api('/api/docker/image/remove', { method: 'POST', body: { image: ref } }); toast('Image removed'); load(); } catch (e) { fail(e); }
   }
+  async function inspect(kind, name) {
+    try { const r = await api(`/api/docker/inspect?kind=${kind}&name=${encodeURIComponent(name)}`); modal(`${kind} ${name}`, h('pre', { class: 'out' }, r.output), { wide: true, actions: [{ label: 'Close', onclick: (x) => x() }] }); } catch (e) { fail(e); }
+  }
+  async function dockerObj(kind, body, okMsg) {
+    try { const r = await api(`/api/docker/${kind}`, { method: 'POST', body }); toast(okMsg || 'Done'); load(); return r; } catch (e) { fail(e); }
+  }
+  function createVolume() {
+    const name = h('input', { placeholder: 'app-data', style: { width: '100%' } });
+    modal('Create volume', field('Volume name', name, 'A local named volume. Use it in a container as app-data:/path or in a compose file.'), { actions: [
+      { label: 'Cancel', onclick: (c) => c() },
+      { label: 'Create', cls: 'primary', cmd: 'docker volume create <name>', onclick: async (close) => { if (await dockerObj('volume', { action: 'create', name: name.value }, 'Volume created')) close(); } },
+    ] });
+  }
+  function createNetwork() {
+    const name = h('input', { placeholder: 'backend', style: { width: '100%' } });
+    const subnet = h('input', { placeholder: 'optional, e.g. 172.28.0.0/16', style: { width: '100%' } });
+    const internal = h('input', { type: 'checkbox' });
+    modal('Create network', h('div', {}, field('Network name', name, 'A bridge network: containers on it reach each other by name.'), field('Subnet', subnet),
+      h('label', { class: 'row', style: { gap: '6px', alignItems: 'center' } }, internal, 'Internal (no access to the outside world)')), { actions: [
+      { label: 'Cancel', onclick: (c) => c() },
+      { label: 'Create', cls: 'primary', cmd: 'docker network create --driver bridge [--subnet …] [--internal] <name>', onclick: async (close) => { if (await dockerObj('network', { action: 'create', name: name.value, subnet: subnet.value, internal: internal.checked }, 'Network created')) close(); } },
+    ] });
+  }
   async function load() {
     const r = await api('/api/docker');
     if (!r.available) {
@@ -724,7 +748,7 @@ function pageDocker() {
             if (!(await confirmDialog('Install Docker?', 'Installs the docker package with dnf on this server and starts it at boot.', 'Install'))) return;
             try { const j = await api('/api/provision/install', { method: 'POST', body: { tools: ['docker'] } }); logModal('Installing Docker', { url: `/api/jobs/log?id=${j.id}` }); } catch (e) { fail(e); }
           } }, 'Install Docker')) : null));
-      iBox.replaceChildren(); return;
+      iBox.replaceChildren(); vBox.replaceChildren(); nBox.replaceChildren(); return;
     }
     cBox.replaceChildren(h('h2', {}, `Containers (${r.containers.length})`), dataTable({
       columns: [
@@ -745,11 +769,34 @@ function pageDocker() {
         h('button', { class: 'sm', cmd: `docker run -d ${i.repo}:${i.tag}   # opens the Create container form`, onclick: () => createContainer(i.repo && i.repo !== '<none>' ? `${i.repo}:${i.tag}` : i.id) }, 'Run'),
         h('button', { class: 'sm danger', cmd: `docker rmi ${i.repo}:${i.tag}`, onclick: () => removeImage(i) }, 'Remove')) : undefined,
     }));
+    const [vr, nr] = await Promise.all([api('/api/docker/volumes').catch(() => ({ volumes: [] })), api('/api/docker/networks').catch(() => ({ networks: [] }))]);
+    vBox.replaceChildren(h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, h('h2', { style: { margin: 0 } }, `Volumes (${vr.volumes.length})`),
+      isAdmin ? h('span', { class: 'row' }, h('button', { class: 'sm', cmd: 'docker volume create <name>', onclick: createVolume }, 'Create volume'),
+        h('button', { class: 'sm danger', cmd: 'docker volume prune -f   # deletes every volume no container uses', onclick: async () => { if (await confirmDialog('Remove unused volumes?', 'Deletes every volume that no container uses, with its data. This cannot be undone.', 'Prune')) { const x = await dockerObj('volume', { action: 'prune' }, 'Unused volumes removed'); if (x && x.output) modal('Prune result', h('pre', { class: 'out' }, x.output), { actions: [{ label: 'Close', onclick: (c) => c() }] }); } } }, 'Prune unused')) : null),
+      dataTable({
+        columns: [{ key: 'name', label: 'Name' }, { key: 'driver', label: 'Driver' }, { key: 'project', label: 'Compose project', render: (v) => v.project || '' },
+          { key: 'unused', label: 'In use', render: (v) => h('span', { class: 'badge ' + (v.unused ? 'warn' : 'ok') }, v.unused ? 'unused' : 'in use') }],
+        rows: vr.volumes, empty: 'No volumes',
+        rowActions: (v) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+          isAdmin ? h('button', { class: 'sm', cmd: `docker volume inspect ${v.name}`, onclick: () => inspect('volume', v.name) }, 'Inspect') : null,
+          isAdmin ? h('button', { class: 'sm danger', cmd: `docker volume rm ${v.name}   # deletes its data`, onclick: async () => { if (await confirmDialog('Remove volume?', `${v.name} and all data in it.`, 'Remove')) dockerObj('volume', { action: 'rm', name: v.name }, 'Volume removed'); } }, 'Remove') : null),
+      }));
+    nBox.replaceChildren(h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, h('h2', { style: { margin: 0 } }, `Networks (${nr.networks.length})`),
+      isAdmin ? h('span', { class: 'row' }, h('button', { class: 'sm', cmd: 'docker network create <name>', onclick: createNetwork }, 'Create network'),
+        h('button', { class: 'sm danger', cmd: 'docker network prune -f   # removes networks no container uses', onclick: async () => { if (await confirmDialog('Remove unused networks?', 'Removes every network that no container is attached to.', 'Prune')) dockerObj('network', { action: 'prune' }, 'Unused networks removed'); } }, 'Prune unused')) : null),
+      dataTable({
+        columns: [{ key: 'name', label: 'Name' }, { key: 'driver', label: 'Driver' }, { key: 'subnet', label: 'Subnet' }, { key: 'containers', label: 'Containers', num: true },
+          { key: 'project', label: 'Compose project', render: (n) => n.project || '' }, { key: 'internal', label: 'Internal', render: (n) => (n.internal ? 'yes' : '') }],
+        rows: nr.networks, empty: 'No networks',
+        rowActions: (n) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+          isAdmin ? h('button', { class: 'sm', cmd: `docker network inspect ${n.name}`, onclick: () => inspect('network', n.name) }, 'Inspect') : null,
+          isAdmin && !n.builtin ? h('button', { class: 'sm danger', cmd: `docker network rm ${n.name}`, onclick: async () => { if (await confirmDialog('Remove network?', n.name, 'Remove')) dockerObj('network', { action: 'rm', name: n.name }, 'Network removed'); } }, 'Remove') : null),
+      }));
   }
   poll(load, 8000);
   return h('div', {}, pageHeader('Docker', 'Containers and images', isAdmin ? h('span', { class: 'row' },
     h('button', { class: 'primary', cmd: 'docker run -d …   # opens the form', onclick: () => createContainer() }, 'Create container'),
-    h('button', { cmd: 'docker pull <image>  /  docker build -t <tag> …', onclick: createImage }, 'Create image')) : null), cBox, iBox);
+    h('button', { cmd: 'docker pull <image>  /  docker build -t <tag> …', onclick: createImage }, 'Create image')) : null), cBox, iBox, vBox, nBox);
 }
 
 // ---------------------------------------------------------------- docker compose
