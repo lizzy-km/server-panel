@@ -712,6 +712,38 @@ function urlsForPortLines(text) {
   return parsePublishedPorts(synth).published.filter((p) => !p.local).map((p) => portUrl(p, host)).filter(Boolean);
 }
 
+// ---------------------------------------------------------------- container shell (Docker and Compose pages)
+/** One-command-at-a-time shell inside a running container (docker exec). `c` = {id, name}; the folder you cd into is remembered. */
+function shellModal(c) {
+  const out = h('div', { class: 'terminal-out', style: { minHeight: '38vh', maxHeight: '55vh', overflow: 'auto' }, tabindex: 0 });
+  const input = h('input', { class: 'grow mono', placeholder: 'Run a command in the container (no TTY, 30 s timeout)…', autocomplete: 'off', spellcheck: false });
+  const shell = h('select', {}, h('option', { value: 'sh' }, 'sh'), h('option', { value: 'bash' }, 'bash'));
+  const user = h('input', { placeholder: 'user (default: image user)', style: { width: '170px' }, autocomplete: 'off' });
+  const prompt = h('span', { class: 'mono muted' }, '$');
+  let cwd = ''; const history = []; let hi = 0;
+  const line = (cls, text) => out.append(h('div', { class: cls }, text));
+  async function runIt() {
+    const cmd = input.value.trim(); if (!cmd) return;
+    history.push(cmd); hi = history.length; input.value = ''; line('cmd', `${cwd || ''}$ ${cmd}`); input.disabled = true;
+    try {
+      const r = await api('/api/docker/exec', { method: 'POST', body: { id: c.id, command: cmd, shell: shell.value, user: user.value.trim(), workdir: cwd } });
+      if (r.output) line('', r.output.replace(/\n$/, ''));
+      line('meta', `exit ${r.code ?? '?'} · ${r.ms} ms${r.timedOut ? ' · TIMED OUT' : ''}`);
+      if (r.cwd) { cwd = r.cwd; prompt.textContent = `${cwd} $`; }
+    } catch (e) { line('err', e.message); }
+    input.disabled = false; input.focus(); out.scrollTop = out.scrollHeight;
+  }
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') runIt();
+    else if (e.key === 'ArrowUp' && history.length) { hi = Math.max(0, hi - 1); input.value = history[hi]; e.preventDefault(); }
+    else if (e.key === 'ArrowDown') { hi = Math.min(history.length, hi + 1); input.value = history[hi] || ''; e.preventDefault(); }
+  });
+  line('meta', `docker exec in ${c.name}. Each command is a separate process (no TTY, so no vim/top); the folder you cd into is remembered. Every command is recorded in the audit log.`);
+  modal(`Shell — ${c.name}`, h('div', {}, h('div', { class: 'row', style: { gap: '8px', marginBottom: '8px' } }, 'Shell', shell, user), out,
+    h('div', { class: 'row', style: { marginTop: '8px', gap: '8px' } }, prompt, input, h('button', { class: 'primary', cmd: 'docker exec [-u <user>] [-w <dir>] <container> sh -c "<what you typed>"', onclick: runIt }, 'Run'))),
+    { wide: true, actions: [{ label: 'Clear', onclick: () => out.replaceChildren() }, { label: 'Close', onclick: (x) => x() }] });
+}
+
 // ---------------------------------------------------------------- docker
 function pageDocker() {
   const isAdmin = state.user.role === 'admin';
@@ -801,35 +833,6 @@ function pageDocker() {
       }
     }());
     return close;
-  }
-  function shellModal(c) {
-    const out = h('div', { class: 'terminal-out', style: { minHeight: '38vh', maxHeight: '55vh', overflow: 'auto' }, tabindex: 0 });
-    const input = h('input', { class: 'grow mono', placeholder: 'Run a command in the container (no TTY, 30 s timeout)…', autocomplete: 'off', spellcheck: false });
-    const shell = h('select', {}, h('option', { value: 'sh' }, 'sh'), h('option', { value: 'bash' }, 'bash'));
-    const user = h('input', { placeholder: 'user (default: image user)', style: { width: '170px' }, autocomplete: 'off' });
-    const prompt = h('span', { class: 'mono muted' }, '$');
-    let cwd = ''; const history = []; let hi = 0;
-    const line = (cls, text) => out.append(h('div', { class: cls }, text));
-    async function runIt() {
-      const cmd = input.value.trim(); if (!cmd) return;
-      history.push(cmd); hi = history.length; input.value = ''; line('cmd', `${cwd || ''}$ ${cmd}`); input.disabled = true;
-      try {
-        const r = await api('/api/docker/exec', { method: 'POST', body: { id: c.id, command: cmd, shell: shell.value, user: user.value.trim(), workdir: cwd } });
-        if (r.output) line('', r.output.replace(/\n$/, ''));
-        line('meta', `exit ${r.code ?? '?'} · ${r.ms} ms${r.timedOut ? ' · TIMED OUT' : ''}`);
-        if (r.cwd) { cwd = r.cwd; prompt.textContent = `${cwd} $`; }
-      } catch (e) { line('err', e.message); }
-      input.disabled = false; input.focus(); out.scrollTop = out.scrollHeight;
-    }
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') runIt();
-      else if (e.key === 'ArrowUp' && history.length) { hi = Math.max(0, hi - 1); input.value = history[hi]; e.preventDefault(); }
-      else if (e.key === 'ArrowDown') { hi = Math.min(history.length, hi + 1); input.value = history[hi] || ''; e.preventDefault(); }
-    });
-    line('meta', `docker exec in ${c.name}. Each command is a separate process (no TTY, so no vim/top); the folder you cd into is remembered. Every command is recorded in the audit log.`);
-    modal(`Shell — ${c.name}`, h('div', {}, h('div', { class: 'row', style: { gap: '8px', marginBottom: '8px' } }, 'Shell', shell, user), out,
-      h('div', { class: 'row', style: { marginTop: '8px', gap: '8px' } }, prompt, input, h('button', { class: 'primary', cmd: 'docker exec [-u <user>] [-w <dir>] <container> sh -c "<what you typed>"', onclick: runIt }, 'Run'))),
-      { wide: true, actions: [{ label: 'Clear', onclick: () => out.replaceChildren() }, { label: 'Close', onclick: (x) => x() }] });
   }
   const REGISTRY_PRESETS = ['', 'ghcr.io', 'quay.io', 'registry.gitlab.com', 'public.ecr.aws'];
   function loginForm({ registry = '', username = '' } = {}) {
@@ -1185,6 +1188,7 @@ function pageCompose() {
             { key: 'status', label: 'Status' }, { key: 'ports', label: 'Ports', render: (c) => portCell(c.ports, { id: c.name }) }],
           rows: r.services, empty: managedSel ? 'No containers yet. Press Up to create them.' : 'No containers',
           rowActions: isAdmin ? (c) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+            c.state === 'running' && state.features.exec ? h('button', { class: 'sm', cmd: `docker exec ${c.name} sh -c "<what you type>"   # service ${c.service}`, onclick: () => shellModal({ id: c.name, name: `${c.service} (${c.name})` }) }, 'Shell') : null,
             h('button', { class: 'sm', cmd: `docker compose -p ${name} logs --tail 500 ${c.service}`, onclick: () => showLogs(name, c.service) }, 'Logs'),
             h('button', { class: 'sm', cmd: `docker compose -p ${name} restart ${c.service}`, onclick: () => run(name, 'restart', { service: c.service }, `Restarting ${c.service}`) }, 'Restart')) : undefined,
         }));
