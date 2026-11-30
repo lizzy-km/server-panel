@@ -6,8 +6,8 @@ function pageSshConfig() {
   const content = h('div', {});
   let tabId = 'settings';
   const select = (id) => { tabId = id; draw(); };
-  const tabBar = () => h('div', { class: 'tabs', style: { marginBottom: '12px' } }, [['settings', 'Settings'], ['files', 'Config files'], ['keys', 'Authorised keys']].map(([id, label]) => h('button', { class: id === tabId ? 'primary' : '', onclick: () => select(id) }, label)));
-  root.append(pageHeader('SSH', `The SSH server on ${(currentServer() || {}).name || 'this server'}`), h('div', { class: 'alert', style: { marginBottom: '12px' } }, 'Safe by design: each change is checked by sshd, then the panel opens a brand-new connection to prove it still works. If that fails, the server puts the old file back by itself. The SSH port cannot be changed from here.'), h('div', { id: 'ssh-tabs' }), content);
+  const tabBar = () => h('div', { class: 'tabs', role: 'tablist' }, [['settings', 'Settings'], ['files', 'Config files'], ['keys', 'Authorised keys']].map(([id, label]) => h('button', { role: 'tab', class: id === tabId ? 'active' : '', onclick: () => select(id) }, label)));
+  root.append(pageHeader('SSH', `The SSH server on ${(currentServer() || {}).name || 'this server'}`), h('p', { class: 'muted', style: { fontSize: '12.5px', margin: '0 0 6px' } }, 'Safe by design: each change is checked by sshd, then the panel opens a brand-new connection to prove it still works. If that fails, the server puts the old file back by itself. The SSH port cannot be changed from here.'), h('div', { id: 'ssh-tabs' }), content);
   function draw() { root.querySelector('#ssh-tabs').replaceChildren(tabBar()); content.replaceChildren(h('div', { class: 'muted' }, 'Loading…')); ({ settings: settingsTab, files: filesTab, keys: keysTab })[tabId]().catch(fail); }
 
   // ------------------------------------------------------------ settings
@@ -49,8 +49,15 @@ function pageSshConfig() {
       if (!(await confirmDialog('Apply these SSH settings?', lines.join('\n'), 'Apply', false))) return;
       await apply(set, unset);
     });
+    // one collapsible section per group (the first is open); sections holding a setting the panel manages say so
+    const sections = groups.map((g, i) => {
+      const managedHere = ov.settings.filter((x) => x.group === g && ov.managed[x.key] !== undefined).length;
+      return h('details', { class: 'sec', open: i === 0 || managedHere > 0 },
+        h('summary', {}, h('span', {}, g), managedHere ? h('span', { class: 'badge ok', style: { marginLeft: '8px' } }, `${managedHere} set by the panel`) : null),
+        h('div', { class: 'sec-body' }, ...rows(g)));
+    });
     content.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'muted', style: { marginBottom: '8px' } }, `Port ${ov.port} (read-only) · the panel connects as ${ov.user}`),
-      ...groups.map((g) => h('div', {}, h('h2', {}, g), ...rows(g))), h('div', { class: 'row', style: { marginTop: '8px' } }, go)));
+      ...sections, h('div', { class: 'sticky-bar' }, go)));
   }
 
   // ------------------------------------------------------------ files

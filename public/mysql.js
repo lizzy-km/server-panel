@@ -29,25 +29,25 @@ function pageMysql() {
 function pageMysqlConnections() {
   const root = h('div', {});
   const box = h('div', {});
-  const quick = h('div', { class: 'card', style: { marginBottom: '14px' } });
-  root.append(pageHeader('MySQL', 'Connect to WAMP, XAMPP or any MySQL / MariaDB server and manage it from here', h('button', { class: 'primary', cmd: 'panel: opens the form to save a database connection', onclick: () => connectionDialog(null, load) }, 'Add connection')), quick, box);
+  const quick = h('div', { class: 'card', style: { marginTop: '14px' } });
+  root.append(pageHeader('MySQL', 'Connect to WAMP, XAMPP or any MySQL / MariaDB server and manage it from here', h('button', { class: 'primary', cmd: 'panel: opens the form to save a database connection', onclick: () => connectionDialog(null, load) }, 'Add connection')), box, quick);
 
   async function load() {
     const [c, s] = await Promise.all([myApi('/api/mysql/connections'), myApi('/api/servers')]);
     const servers = s.servers.filter((x) => x.kind === 'ssh');
-    box.replaceChildren(h('div', { class: 'card' }, h('h2', {}, `Saved connections (${c.connections.length})`), c.connections.length ? dataTable({
-      columns: [
-        { key: 'name', label: 'Name', render: (x) => h('a', { href: `#/mysql/${x.id}` }, x.name) },
-        { key: 'host', label: 'Address', render: (x) => `${x.user}@${x.host}:${x.port}` },
-        { key: 'via', label: 'Reached', sortable: false, render: (x) => (x.via ? h('span', { class: 'badge ok' }, `through SSH: ${(servers.find((v) => v.id === x.via) || { name: '?' }).name}`) : h('span', { class: 'badge' }, 'directly from the panel')) },
-        { key: 'database', label: 'Default database', render: (x) => x.database || '–' },
-      ],
-      rows: c.connections, empty: '',
-      rowActions: (x) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+    box.replaceChildren(c.connections.length ? h('div', { class: 'items' }, c.connections.map((x) => itemCard({
+      title: h('a', { href: `#/mysql/${x.id}` }, x.name),
+      badge: x.via ? h('span', { class: 'badge ok', title: 'The database is reached through the SSH connection to this server' }, `SSH: ${(servers.find((v) => v.id === x.via) || { name: '?' }).name}`) : h('span', { class: 'badge', title: 'The panel connects to the database directly' }, 'direct'),
+      sub: h('span', { class: 'mono' }, `${x.user}@${x.host}:${x.port}`),
+      meta: [x.database ? ['Database', x.database] : null, x.tls ? ['TLS', 'on'] : null],
+      actions: [
         h('button', { class: 'sm primary', cmd: 'sql: SELECT VERSION(), CURRENT_USER()   -- connects and shows the databases', onclick: () => { location.hash = `#/mysql/${x.id}`; } }, 'Open'),
         h('button', { class: 'sm', cmd: 'panel: edit the saved connection details', onclick: () => connectionDialog(x, load, servers) }, 'Edit'),
-        h('button', { class: 'sm danger', cmd: 'panel: forgets this connection and its stored password. Nothing changes in the database.', onclick: async () => { if (await confirmDialog('Remove this connection?', `${x.name} is forgotten (its password is deleted from the panel). The database itself is not touched.`, 'Remove')) try { await myApi(`/api/mysql/connections?id=${x.id}`, { method: 'DELETE' }); load(); } catch (e) { fail(e); } } }, 'Remove')),
-    }) : h('div', { class: 'empty' }, 'No connections yet. Use “Look for a local database” above, or Add connection.')));
+        actionMenu([{ label: 'Remove connection…', cls: 'danger', cmd: 'panel: forgets this connection and its stored password. Nothing changes in the database.', onclick: async () => {
+          if (await confirmDialog('Remove this connection?', `${x.name} is forgotten (its password is deleted from the panel). The database itself is not touched.`, 'Remove')) try { await myApi(`/api/mysql/connections?id=${x.id}`, { method: 'DELETE' }); load(); } catch (e) { fail(e); }
+        } }]),
+      ],
+    }))) : h('div', { class: 'card empty' }, 'No connections yet. Use “Look for a local database” below, or Add connection.'));
     box.dataset.servers = JSON.stringify(servers);
   }
 
@@ -57,7 +57,7 @@ function pageMysqlConnections() {
     found.replaceChildren(h('div', { class: 'muted' }, 'Looking…'));
     const r = await myApi('/api/mysql/detect-local');
     if (!r.found.length) return found.replaceChildren(h('div', { class: 'alert warn' }, 'Nothing is listening on 127.0.0.1:3306–3309. Start WAMP / XAMPP (the MySQL or MariaDB service must be green), then try again.'));
-    found.replaceChildren(...r.found.map((f) => h('div', { class: 'row', style: { justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--border, #e5e7eb)' } },
+    found.replaceChildren(...r.found.map((f) => h('div', { class: 'row', style: { justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--line)' } },
       h('div', {}, h('strong', {}, `127.0.0.1:${f.port}`), ' ', f.ok ? h('span', { class: 'badge ok' }, `found: ${f.version}`) : h('span', { class: 'badge warn' }, 'needs a password'), !f.ok ? h('div', { class: 'muted', style: { fontSize: '12.5px' } }, f.error) : null),
       h('button', { class: 'sm primary', cmd: 'panel: saves this connection (root' + (f.ok ? ', empty password' : ', you type the password') + ') and opens it', onclick: () => connectionDialog({ name: `Local MySQL :${f.port}`, host: '127.0.0.1', port: f.port, user: 'root', via: '' }, async (c) => { await load(); if (c) location.hash = `#/mysql/${c.id}`; }, JSON.parse(box.dataset.servers || '[]'), { isNew: true }) }, 'Save & open'))));
   });
