@@ -1577,49 +1577,182 @@ function sessionStoragePut(k, v) { try { sessionStorage.setItem(k, v); } catch {
 
 // ---------------------------------------------------------------- logs
 function pageLogs() {
-  const out = h('pre', { class: 'out' }, 'Select a log source…');
-  const mode = h('select', { onchange: () => { sync(); load(); } }, h('option', { value: 'journal' }, 'systemd journal'), h('option', { value: 'file' }, 'Log file'));
-  const fileSel = h('select', { class: 'hidden', onchange: load });
-  const unit = h('input', { placeholder: 'Unit (e.g. nginx.service)', onchange: load });
-  const prio = h('select', { onchange: load }, [['', 'Any priority'], ['err', 'Errors'], ['warning', 'Warnings+'], ['info', 'Info+']].map(([v, l]) => h('option', { value: v }, l)));
-  const lines = h('select', { onchange: load }, [200, 500, 1000, 3000].map((n) => h('option', { value: n }, `${n} lines`)));
-  const filter = h('input', { class: 'grow', placeholder: 'Filter text…', oninput: () => { clearTimeout(filter.t); filter.t = setTimeout(load, 350); } });
-  const follow = h('input', { type: 'checkbox', onchange: () => {} });
-  function sync() { const j = mode.value === 'journal'; fileSel.classList.toggle('hidden', j); unit.classList.toggle('hidden', !j); prio.classList.toggle('hidden', !j); }
+  const view = h('div', { class: 'logview', tabindex: 0, role: 'log', 'aria-label': 'Log output' }, h('div', { class: 'll muted' }, 'Select a log source…'));
+  const status = h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '8px 2px' } }, '');
+  let source = 'journal'; let level = ''; let journalOk = true; let lastText = '';
+  const seg = (name, items, get, set) => {
+    const el = h('div', { class: 'seg', role: 'group', 'aria-label': name });
+    const draw = () => el.replaceChildren(...(typeof items === 'function' ? items() : items).map(([v, l, off]) => h('button', { class: get() === v ? 'active' : '', disabled: !!off, 'aria-pressed': String(get() === v), onclick: () => { set(v); draw(); sync(); load(); } }, l)));
+    draw(); el.redraw = draw; return el;
+  };
+  const sourceSeg = seg('Source', () => [['journal', 'System journal', !journalOk], ['file', 'Log files']], () => source, (v) => { source = v; });
+  const levelSeg = seg('Level', [['', 'All'], ['info', 'Info+'], ['warning', 'Warnings+'], ['err', 'Errors']], () => level, (v) => { level = v; });
+  const fileSel = h('select', { class: 'hidden', 'aria-label': 'Log file', onchange: () => load() });
+  const unit = h('input', { placeholder: 'Service, e.g. nginx', 'aria-label': 'Service', style: { width: '180px' }, onchange: () => load() });
+  const lines = h('select', { 'aria-label': 'How many lines', onchange: () => load() }, [200, 500, 1000, 3000].map((n) => h('option', { value: n }, `${n} lines`)));
+  const filter = h('input', { class: 'grow', placeholder: 'Search in the log…', 'aria-label': 'Search', oninput: () => { clearTimeout(filter.t); filter.t = setTimeout(load, 350); } });
+  const follow = h('input', { type: 'checkbox', class: 'switch', id: 'log-follow', 'aria-label': 'Follow new lines' });
+  function sync() {
+    const j = source === 'journal';
+    fileSel.classList.toggle('hidden', j); unit.classList.toggle('hidden', !j); levelSeg.classList.toggle('hidden', !j);
+  }
+
+  // one line: dim time/host, coloured level, the service name picked out, search matches highlighted
+  const hl = (text, q) => {
+    if (!q) return [text];
+    const out = []; const low = text.toLowerCase(); const needle = q.toLowerCase(); let i = 0;
+    for (let k = low.indexOf(needle); k >= 0; k = low.indexOf(needle, i)) { out.push(text.slice(i, k), h('mark', {}, text.slice(k, k + q.length))); i = k + q.length; }
+    out.push(text.slice(i)); return out;
+  };
+  const levelOf = (line) => (/\b(emerg|alert|crit(ical)?|err(or)?|fatal|panic|fail(ed|ure)?)\b/i.test(line) || /" 5\d\d /.test(line) ? 'err' : /\bwarn(ing)?\b/i.test(line) || /" 4\d\d /.test(line) ? 'warn' : '');
+  function lineNode(line, q) {
+    const lvl = levelOf(line);
+    const m = /^([A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d) (\S+) (.*)$/.exec(line); // journal / syslog: "Dec 01 05:00:12 host unit[123]: message"
+    if (!m) return h('div', { class: 'll ' + lvl }, ...hl(line, q));
+    const u = /^([^\s:]+?(?:\[\d+\])?):\s?(.*)$/.exec(m[3]);
+    return h('div', { class: 'll ' + lvl }, h('span', { class: 't' }, ...hl(`${m[1]} ${m[2]} `, q)), u ? [h('span', { class: 'u' }, ...hl(u[1], q)), ': ', ...hl(u[2], q)] : hl(m[3], q));
+  }
+
   async function load() {
     try {
       let r;
-      if (mode.value === 'journal') r = await api(`/api/logs/journal?lines=${lines.value}&unit=${encodeURIComponent(unit.value)}&priority=${prio.value}&q=${encodeURIComponent(filter.value)}`);
+      if (source === 'journal') r = await api(`/api/logs/journal?lines=${lines.value}&unit=${encodeURIComponent(unit.value)}&priority=${level}&q=${encodeURIComponent(filter.value)}`);
       else { if (!fileSel.value) return; r = await api(`/api/logs/file?path=${encodeURIComponent(fileSel.value)}&lines=${lines.value}&q=${encodeURIComponent(filter.value)}`); }
-      const atBottom = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
-      out.textContent = r.output || '(no matching lines)';
-      if (atBottom || !out.dataset.seen) { out.scrollTop = out.scrollHeight; out.dataset.seen = '1'; }
-    } catch (e) { out.textContent = e.message; }
+      const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
+      lastText = r.output || '';
+      const rows = lastText.split('\n').filter((l, i, a) => l !== '' || i < a.length - 1);
+      view.replaceChildren(...(lastText ? rows.map((l) => lineNode(l, filter.value.trim())) : [h('div', { class: 'll muted' }, '(no matching lines)')]));
+      if (atBottom || !view.dataset.seen) { view.scrollTop = view.scrollHeight; view.dataset.seen = '1'; }
+      status.textContent = `${lastText ? rows.length : 0} line${rows.length === 1 ? '' : 's'} · updated ${new Date().toLocaleTimeString()}${follow.checked ? ' · following' : ''}`;
+    } catch (e) { view.replaceChildren(h('div', { class: 'll err' }, e.message)); status.textContent = ''; }
   }
   (async () => {
     try {
       const s = await api('/api/logs/sources');
       fileSel.replaceChildren(...s.files.map((f) => h('option', { value: f.path }, `${f.path} (${fmt.bytes(f.size)})`)));
-      if (!s.journal) { mode.value = 'file'; mode.querySelector('option[value=journal]').disabled = true; }
+      journalOk = !!s.journal;
+      if (!journalOk) source = 'file';
+      sourceSeg.redraw();
       sync(); load();
     } catch (e) { fail(e); }
   })();
   poll(() => (follow.checked ? load() : null), 3000);
-  return h('div', {}, pageHeader('Logs', 'Journal and log files'),
-    h('div', { class: 'toolbar' }, mode, fileSel, unit, prio, lines, filter, h('label', { class: 'row' }, follow, 'Follow'), h('button', { cmd: 'journalctl -u <service> -n <lines> --no-pager\ntail -c 2097152 <log file>   # whichever source is selected', onclick: load }, 'Refresh')), out);
+  const copy = h('button', { cmd: 'panel: copies the text shown below', onclick: async () => { try { await navigator.clipboard.writeText(lastText); toast('Copied'); } catch { toast('Select the text and press Ctrl+C', true); } } }, 'Copy');
+  const refresh = h('button', { cmd: 'journalctl -u <service> -n <lines> --no-pager [-p <level>]\ntail -c 2097152 <log file>   # whichever source is selected', onclick: () => load() }, 'Refresh');
+  return h('div', {}, pageHeader('Logs', `Journal and log files on ${(currentServer() || {}).name || 'this server'}`, copy, refresh),
+    h('div', { class: 'toolbar' }, sourceSeg, fileSel, unit, levelSeg),
+    h('div', { class: 'toolbar', style: { marginBottom: '0' } }, filter, lines, h('label', { class: 'row', for: 'log-follow', style: { gap: '6px' } }, follow, 'Follow')),
+    status, view);
 }
 
 // ---------------------------------------------------------------- cron
+const DAYS_FOR_FORM = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 function pageCron() {
-  const ta = h('textarea', { class: 'editor', spellcheck: false, style: { minHeight: '40vh' } });
-  const info = h('div', { class: 'notice', style: { marginBottom: '12px' } }, 'Edits the crontab of the user running the panel. Format: minute hour day-of-month month day-of-week command');
-  const save = h('button', { class: 'primary', cmd: 'crontab -   # replaces your crontab with the text in the editor' }, 'Save crontab');
-  save.onclick = act(save, async () => { await api('/api/cron', { method: 'PUT', body: { content: ta.value } }); toast('Crontab saved'); });
-  (async () => {
-    try { const r = await api('/api/cron'); if (!r.available) { ta.disabled = true; save.disabled = true; info.textContent = r.hint || 'crontab is not installed on this host.'; } ta.value = r.content; } catch (e) { fail(e); }
-  })();
-  const examples = h('div', { class: 'muted', style: { marginTop: '10px', fontSize: '12px' } }, 'Examples: ', h('code', {}, '*/5 * * * * /usr/local/bin/task.sh'), ' · ', h('code', {}, '0 3 * * 1 /usr/bin/backup'), ' · ', h('code', {}, '@reboot /opt/start.sh'));
-  return h('div', {}, pageHeader('Cron jobs', null, save), info, ta, examples);
+  const sv = currentServer() || {};
+  const who = sv.kind === 'ssh' ? sv.username : 'the user running the panel';
+  let entries = []; let mode = 'jobs'; let available = true; let hint = '';
+  const body = h('div', {});
+  const modeSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'View' });
+  const addBtn = h('button', { class: 'primary', cmd: 'crontab -   # the whole crontab is rewritten with your change; lines you did not touch stay exactly as they were', onclick: () => jobDialog(null) }, 'Add job');
+
+  async function persist(next, okMsg) {
+    try { await api('/api/cron', { method: 'PUT', body: { content: formatCrontab(next) } }); entries = next; toast(okMsg); draw(); } catch (e) { fail(e); await load(); }
+  }
+  const jobs = () => entries.filter((e) => e.kind === 'job');
+
+  function jobDialog(job) {
+    const init = job ? inferPreset(job.schedule) : { preset: 'daily', time: '03:00' };
+    const name = h('input', { value: job ? job.note : '', placeholder: 'Optional, e.g. Nightly database dump', maxlength: 80 });
+    const preset = h('select', {}, [['every5', 'Every 5 minutes'], ['every15', 'Every 15 minutes'], ['hourly', 'Every hour'], ['daily', 'Every day'], ['weekdays', 'Weekdays (Monday to Friday)'], ['weekly', 'Every week'], ['monthly', 'Every month'], ['minute', 'Every minute'], ['reboot', 'When the server starts'], ['custom', 'Custom (cron expression)']].map(([v, l]) => h('option', { value: v, selected: v === init.preset }, l)));
+    const time = h('input', { type: 'time', value: init.time || '03:00', style: { width: '130px' } });
+    const minute = h('input', { type: 'number', min: 0, max: 59, value: init.minute ?? 0, style: { width: '90px' } });
+    const wday = h('select', {}, DAYS_FOR_FORM.map((d, i) => h('option', { value: i, selected: i === (init.weekday ?? 1) }, d)));
+    const mday = h('input', { type: 'number', min: 1, max: 28, value: init.monthday ?? 1, style: { width: '90px' } });
+    const custom = h('input', { class: 'mono', value: init.custom || '', placeholder: '0 3 * * 1', style: { width: '100%' } });
+    const command = h('input', { class: 'mono', value: job ? unescapeCommand(job.command) : '', placeholder: '/usr/local/bin/backup.sh', style: { width: '100%' }, autocomplete: 'off', spellcheck: 'false' });
+    const err = h('div', { class: 'alert crit hidden', role: 'alert' });
+    const preview = h('div', { class: 'muted', style: { fontSize: '12.5px' } });
+    const row = (label, el) => h('div', { class: 'field', style: { margin: '0' } }, h('label', {}, label), el);
+    const when = h('div', { class: 'row', style: { gap: '12px', alignItems: 'flex-end' } });
+    const schedule = () => buildSchedule({ preset: preset.value, minute: minute.value, time: time.value, weekday: wday.value, monthday: mday.value, custom: custom.value });
+    function sync() {
+      const p = preset.value;
+      const parts = [];
+      if (p === 'hourly') parts.push(row('At minute', minute));
+      if (['daily', 'weekdays', 'weekly', 'monthly'].includes(p)) parts.push(row('At', time));
+      if (p === 'weekly') parts.unshift(row('On', wday));
+      if (p === 'monthly') parts.unshift(row('On day', mday));
+      when.replaceChildren(...parts);
+      custom.parentElement && (custom.parentElement.style.display = p === 'custom' ? '' : 'none');
+      const s = schedule();
+      preview.replaceChildren(describeCron(s), ' → ', h('code', {}, `${s} ${escapeCommand(command.value.trim()) || '<command>'}`));
+    }
+    [preset, time, minute, wday, mday, custom, command].forEach((el) => { el.addEventListener('input', sync); el.addEventListener('change', sync); });
+    const customRow = h('div', { class: 'field', style: { margin: '0' } }, h('label', {}, 'Cron expression'), custom, h('div', { class: 'muted', style: { fontSize: '12px' } }, 'minute hour day-of-month month day-of-week, for example 0 3 * * 1 = Mondays at 03:00'));
+    const content = h('div', { style: { display: 'grid', gap: '12px' } }, err, row('Name', name), row('When', preset), when, customRow, row('Command', command), preview);
+    sync();
+    modal(job ? 'Edit job' : 'Add job', content, { wide: true, actions: [
+      { label: 'Cancel', onclick: (c) => c() },
+      { label: job ? 'Save' : 'Add job', cls: 'primary', cmd: 'crontab -   # rewritten with this job; everything else is kept as it was', onclick: async (close) => {
+        err.classList.add('hidden');
+        const sched = schedule(); const cmd = command.value.trim();
+        const problem = !cmd ? 'Enter the command to run.' : /[\r\n]/.test(cmd) ? 'The command must be a single line (put several steps in a script).' : checkSchedule(sched);
+        if (problem) { err.textContent = problem; err.classList.remove('hidden'); return; }
+        const next = entries.slice();
+        const fields = { schedule: sched, command: escapeCommand(cmd), note: name.value.trim().replace(/[\r\n]/g, ' ') };
+        if (job) Object.assign(next[next.indexOf(job)], fields);
+        else next.push({ kind: 'job', enabled: true, ...fields });
+        close(); await persist(next, job ? 'Job saved' : 'Job added');
+      } },
+    ] });
+  }
+
+  function draw() {
+    modeSeg.replaceChildren(...[['jobs', `Jobs (${jobs().length})`], ['text', 'Text']].map(([v, l]) => h('button', { class: mode === v ? 'active' : '', 'aria-pressed': String(mode === v), onclick: () => { mode = v; draw(); } }, l)));
+    addBtn.style.display = available && mode === 'jobs' ? '' : 'none';
+    if (!available) { body.replaceChildren(h('div', { class: 'strip warn' }, h('span', { class: 'grow' }, hint || 'crontab is not installed on this host.'))); return; }
+    if (mode === 'text') return drawText();
+    const list = jobs();
+    const others = entries.filter((e) => e.kind === 'env' || e.kind === 'other');
+    body.replaceChildren(
+      list.length ? h('div', { class: 'card' }, dataTable({
+        columns: [
+          { key: 'on', label: 'On', render: (j) => h('input', { type: 'checkbox', class: 'switch', checked: j.enabled, 'aria-label': `${j.enabled ? 'Switch off' : 'Switch on'} ${j.note || j.command}`, title: j.enabled ? 'Running on schedule: click to switch off (the line is kept, commented out)' : 'Switched off: click to switch on',
+            onchange: (e) => { const next = entries.slice(); next[next.indexOf(j)].enabled = e.target.checked; persist(next, e.target.checked ? 'Job switched on' : 'Job switched off'); } }) },
+          { key: 'command', label: 'Job', phone: 'title', render: (j) => h('div', { class: 'proc' }, j.note ? h('b', {}, j.note) : null, h('span', { class: 'clamp mono' + (j.note ? '' : ' plain'), title: unescapeCommand(j.command) }, unescapeCommand(j.command))) },
+          { key: 'schedule', label: 'When', render: (j) => h('div', {}, h('div', {}, describeCron(j.schedule)), h('div', { class: 'muted mono', style: { fontSize: '11.5px' } }, j.schedule)) },
+        ],
+        rows: list, empty: '',
+        rowActions: (j) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+          h('button', { class: 'sm', cmd: 'panel: opens the job to change it', onclick: () => jobDialog(j) }, 'Edit'),
+          actionMenu([{ label: 'Delete job…', cls: 'danger', cmd: 'crontab -   # rewritten without this line', onclick: async () => {
+            if (!(await confirmDialog('Delete this job?', `${j.note ? j.note + ': ' : ''}${unescapeCommand(j.command)}`, 'Delete'))) return;
+            const next = entries.slice(); next.splice(next.indexOf(j), 1); persist(next, 'Job deleted');
+          } }])),
+      })) : h('div', { class: 'card empty' }, 'No scheduled jobs yet. Use “Add job” to run a command on a schedule.'),
+      others.length ? h('details', { class: 'sec', style: { marginTop: '14px' } }, h('summary', {}, `Settings and other lines kept as they are (${others.length})`), h('pre', { class: 'out', style: { margin: '6px 0 0' } }, others.map((o) => o.raw).join('\n'))) : null,
+      h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '14px' } }, `These jobs run as ${who}. Every change rewrites the crontab; comments, MAILTO= and other lines you did not touch stay exactly as they were. Percent signs in a command are escaped for you.`));
+  }
+
+  function drawText() {
+    const ta = h('textarea', { class: 'editor', spellcheck: false, style: { minHeight: '40vh', width: '100%' } });
+    ta.value = formatCrontab(entries);
+    const save = h('button', { class: 'primary', cmd: 'crontab -   # replaces the crontab with the text in the editor' }, 'Save crontab');
+    save.onclick = act(save, async () => { await api('/api/cron', { method: 'PUT', body: { content: ta.value } }); entries = parseCrontab(ta.value); toast('Crontab saved'); draw(); });
+    body.replaceChildren(h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '8px' } }, 'The crontab as text. Format: minute hour day-of-month month day-of-week command'), ta,
+      h('div', { class: 'row', style: { marginTop: '10px' } }, save), h('div', { class: 'muted', style: { marginTop: '10px', fontSize: '12px' } }, 'Examples: ', h('code', {}, '*/5 * * * * /usr/local/bin/task.sh'), ' · ', h('code', {}, '0 3 * * 1 /usr/bin/backup'), ' · ', h('code', {}, '@reboot /opt/start.sh')));
+  }
+
+  async function load() {
+    try {
+      const r = await api('/api/cron');
+      available = !!r.available; hint = r.hint || '';
+      entries = parseCrontab(r.content || '');
+      draw();
+    } catch (e) { fail(e); }
+  }
+  load();
+  return h('div', {}, pageHeader('Cron jobs', `Scheduled commands on ${sv.name || 'this server'}`, addBtn), h('div', { class: 'toolbar' }, modeSeg), body);
 }
 
 // ---------------------------------------------------------------- terminal
