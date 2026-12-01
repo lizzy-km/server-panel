@@ -52,7 +52,7 @@ function createApp(overrides = {}) {
   const servers = new ServerRegistry({ store, vault, config });
   const deploy = new DeployManager({ store, vault, servers, config });
   const domains = new DomainManager({ store, servers, deploy, config });
-  const laravel = new LaravelManager({ store, servers, config });
+  const laravel = new LaravelManager({ store, servers, config, runner: deploy.runner });
   const databases = new DatabaseManager({ servers, config });
   const compose = new ComposeManager({ config });
   const registry = new RegistryManager({ store, vault });
@@ -747,6 +747,18 @@ function createApp(overrides = {}) {
     const app = lvOf(ctx, b.id);
     note(ctx, 'artisan', `${app.name}: ${b.command}`);
     return laravel.artisan(app, String(b.command || ''));
+  });
+  scoped('POST', '/api/laravel/redeploy/preview', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    try { return await laravel.redeployPreview(lvOf(ctx, b.id), b.ref); } catch (e) { throw e.status ? e : httpError(400, e.message); }
+  });
+  scoped('POST', '/api/laravel/redeploy', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const app = lvOf(ctx, b.id);
+    const sites = lvSites(ctx, app);
+    const r = await laravel.redeploy(app, { ...b, healthHost: (sites[0] && sites[0].domain) || '' }, ctx.user.username);
+    note(ctx, b.rollback ? 'laravel_rollback' : 'laravel_redeploy', `${app.name} -> ${r.record.ref}${b.migrate ? ' +migrate' : ''}${b.npm ? ' +npm' : ''}${b.discard ? ' (discarding server changes)' : ''}`);
+    return { id: r.id };
   });
   scoped('POST', '/api/laravel/fpm', 'admin', async (ctx) => {
     const b = await readJson(ctx.req);
