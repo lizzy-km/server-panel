@@ -78,7 +78,7 @@ function laravelCard(onChange) {
         columns: [
           { key: 'name', label: 'App', render: (x) => h('a', { href: `#/deploy/laravel/${x.id}` }, x.name) },
           { key: 'path', label: 'Folder', render: (x) => h('span', { class: 'mono' }, x.path) },
-          { key: 'sites', label: 'Domains', sortable: false, render: (x) => (x.sites.length ? x.sites.map((s, i) => [i ? ', ' : '', h('a', { href: `#/domains/${s.id}` }, s.domain), s.https ? ' 🔒' : '']) : h('span', { class: 'muted' }, '–')) },
+          { key: 'sites', label: 'Domains', sortable: false, render: (x) => (x.sites.length ? x.sites.map((s, i) => [i ? ', ' : '', h('a', { href: `#/domains/${s.id}` }, `${s.domain}${s.path || ''}`), s.https ? ' 🔒' : '']) : h('span', { class: 'muted' }, '–')) },
         ],
         rows: apps, empty: '', rowActions: (x) => h('button', { class: 'sm', onclick: () => { location.hash = `#/deploy/laravel/${x.id}`; } }, 'Manage'),
       }) : h('div', { class: 'muted' }, isAdminUser() ? 'Already running a Laravel app on this server? Add it here to see its status, run artisan commands, edit its .env and read its logs, without changing anything.' : 'No Laravel apps added yet.'));
@@ -114,7 +114,7 @@ function pageLaravelDetail(id) {
     const { app, info } = data;
     const btn = (label, fn, cls = '', cmd = '') => { const b = h('button', { class: cls, cmd: cmd || undefined }, label); b.onclick = act(b, fn); return b; };
     head.replaceChildren(h('div', { class: 'muted', style: { marginBottom: '6px' } }, h('a', { href: '#/deploy' }, '← All apps')),
-      pageHeader(app.name, `${app.path}${data.sites.length ? ' · ' + data.sites.map((s) => s.domain).join(', ') : ''}`,
+      pageHeader(app.name, `${app.path}${data.sites.length ? ' · ' + data.sites.map((s) => `${s.domain}${s.path || ''}`).join(', ') : ''}`,
         h('span', { class: 'badge' }, `Laravel ${info.laravel || '?'}`), h('span', { class: 'badge' }, `PHP ${info.php || '?'}`),
         info.maintenance ? h('span', { class: 'badge warn' }, 'maintenance mode') : h('span', { class: 'badge ok' }, 'live'),
         admin ? btn('Re-deploy', async () => redeployDialog(), 'primary', 'git fetch origin && git merge --ff-only origin/<branch>   # as the owner of .git\ncomposer install --no-dev --optimize-autoloader\nphp artisan migrate --force   # only if you tick it\nphp artisan optimize:clear; queue:restart; systemctl reload php-fpm') : null,
@@ -136,7 +136,7 @@ function pageLaravelDetail(id) {
       warns.length ? h('div', { class: 'card', style: { marginBottom: '14px' } }, h('h2', {}, `Things to look at (${warns.length})`), h('ul', { class: 'note-list', style: { color: 'var(--text)' } }, warns.map((x) => h('li', {}, x)))) : h('div', { class: 'alert', style: { background: 'var(--ok-bg)', color: 'var(--ok)' } }, '✓ No problems detected'),
       h('div', { class: 'two' },
         h('div', { class: 'card' }, h('h2', {}, 'Application'), factsTable(info)),
-        h('div', { class: 'card' }, h('h2', {}, 'Domains'), data.sites.length ? h('div', {}, data.sites.map((s) => h('div', { style: { margin: '6px 0' } }, h('a', { href: `#/domains/${s.id}` }, s.domain), s.https ? ' 🔒' : ' (HTTP only)'))) : h('div', { class: 'muted' }, 'No nginx site points at this folder’s public/ directory yet. Adopt it from the Domains page.'),
+        h('div', { class: 'card' }, h('h2', {}, 'Domains'), data.sites.length ? h('div', {}, data.sites.map((s) => h('div', { style: { margin: '6px 0' } }, h('a', { href: `#/domains/${s.id}` }, `${s.domain}${s.path || ''}`), s.https ? ' 🔒' : ' (HTTP only)'))) : h('div', { class: 'muted' }, 'No nginx site points at this folder’s public/ directory yet. Adopt it from the Domains page.'),
           h('div', { class: 'muted', style: { marginTop: '12px', fontSize: '12.5px' } }, `artisan commands run as “${app.runUser || 'the SSH user'}”, the owner of storage/, so cache and log files keep the right owner.`))));
   }
 

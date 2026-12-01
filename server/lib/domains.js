@@ -20,6 +20,59 @@ map $http_upgrade $connection_upgrade {
 }
 `;
 
+/** One upstream ("where traffic goes"): an app, an address, a PHP folder, static files or a redirect. `none` (root only): nothing answers at /. */
+function cleanUpstream(u, { allowNone = false } = {}) {
+  if (u.type === 'none' && allowNone) return { type: 'none' };
+  if (u.type === 'app') {
+    if (!u.appId) throw httpError(400, 'Choose an app');
+    return { type: 'app', appId: String(u.appId) };
+  }
+  if (u.type === 'url') {
+    const url = String(u.url || '').trim();
+    if (!URL_RE.test(url)) throw httpError(400, 'Upstream must look like http://127.0.0.1:3000');
+    const m = url.match(/:(\d{1,5})(\/|$)/);
+    if (m && Number(m[1]) > 65535) throw httpError(400, 'Invalid upstream port');
+    return { type: 'url', url };
+  }
+  if (u.type === 'static') {
+    const root = String(u.root || '').trim();
+    if (!ROOT_RE.test(root) || root.includes('..')) throw httpError(400, 'Static root must be an absolute path such as /var/www/site');
+    return { type: 'static', root, spa: !!u.spa };
+  }
+  if (u.type === 'php') {
+    const root = String(u.root || '').trim().replace(/\/+$/, '');
+    if (!ROOT_RE.test(root) || root.includes('..')) throw httpError(400, 'PHP folder must be an absolute path such as /var/www/site/public (for Laravel: the public folder)');
+    const fw = String(u.framework || 'php');
+    if (!['php', 'laravel', 'symfony', 'codeigniter', 'wordpress'].includes(fw)) throw httpError(400, 'Unknown PHP framework');
+    return { type: 'php', root, framework: fw };
+  }
+  if (u.type === 'redirect') {
+    const url = String(u.url || '').trim().replace(/\/+$/, '');
+    if (!URL_RE.test(url)) throw httpError(400, 'Redirect target must look like https://www.example.com');
+    return { type: 'redirect', url, permanent: u.permanent !== false };
+  }
+  throw httpError(400, 'Upstream type must be app, url, php, static or redirect');
+}
+
+/** Extra apps on the same domain, each under its own path: [{ path: '/laravel', upstream, strip }]. */
+const ROUTE_PATH_RE = /^\/[a-z0-9._~-]+(\/[a-z0-9._~-]+){0,3}$/;
+const MAX_ROUTES = 12;
+function cleanRoutes(list) {
+  if (list === null || list === undefined) return [];
+  if (!Array.isArray(list)) throw httpError(400, 'routes must be a list');
+  if (list.length > MAX_ROUTES) throw httpError(400, `At most ${MAX_ROUTES} paths per domain`);
+  const seen = new Set();
+  return list.map((r) => {
+    const path = String((r && r.path) || '').trim().toLowerCase().replace(/\/+$/, '');
+    if (!ROUTE_PATH_RE.test(path) || path.split('/').some((x) => x === '.' || x === '..')) throw httpError(400, `“${(r && r.path) || ''}” is not a valid path. Use something like /laravel or /admin/panel (letters, digits, . _ ~ -; no trailing slash).`);
+    if (path === '/.well-known' || path.startsWith('/.well-known/')) throw httpError(400, '/.well-known is reserved for certificate checks');
+    if (seen.has(path)) throw httpError(400, `The path ${path} is used twice`);
+    seen.add(path);
+    const upstream = cleanUpstream((r && r.upstream) || {});
+    return { path, upstream, strip: r.strip !== false };
+  });
+}
+
 function cleanSite(input, { partial = false } = {}) {
   const out = {};
   const has = (k) => input[k] !== undefined;
@@ -34,33 +87,8 @@ function cleanSite(input, { partial = false } = {}) {
     for (const a of list) if (!HOST_RE.test(a)) throw httpError(400, `Invalid alias domain: ${a}`);
     out.aliases = [...new Set(list)];
   }
-  if (!partial || has('upstream')) {
-    const u = input.upstream || {};
-    if (u.type === 'app') {
-      if (!u.appId) throw httpError(400, 'Choose an app');
-      out.upstream = { type: 'app', appId: String(u.appId) };
-    } else if (u.type === 'url') {
-      const url = String(u.url || '').trim();
-      if (!URL_RE.test(url)) throw httpError(400, 'Upstream must look like http://127.0.0.1:3000');
-      const m = url.match(/:(\d{1,5})(\/|$)/);
-      if (m && Number(m[1]) > 65535) throw httpError(400, 'Invalid upstream port');
-      out.upstream = { type: 'url', url };
-    } else if (u.type === 'static') {
-      const root = String(u.root || '').trim();
-      if (!ROOT_RE.test(root) || root.includes('..')) throw httpError(400, 'Static root must be an absolute path such as /var/www/site');
-      out.upstream = { type: 'static', root, spa: !!u.spa };
-    } else if (u.type === 'php') {
-      const root = String(u.root || '').trim().replace(/\/+$/, '');
-      if (!ROOT_RE.test(root) || root.includes('..')) throw httpError(400, 'PHP folder must be an absolute path such as /var/www/site/public (for Laravel: the public folder)');
-      const fw = String(u.framework || 'php');
-      if (!['php', 'laravel', 'symfony', 'codeigniter', 'wordpress'].includes(fw)) throw httpError(400, 'Unknown PHP framework');
-      out.upstream = { type: 'php', root, framework: fw };
-    } else if (u.type === 'redirect') {
-      const url = String(u.url || '').trim().replace(/\/+$/, '');
-      if (!URL_RE.test(url)) throw httpError(400, 'Redirect target must look like https://www.example.com');
-      out.upstream = { type: 'redirect', url, permanent: u.permanent !== false };
-    } else throw httpError(400, 'Upstream type must be app, url, php, static or redirect');
-  }
+  if (!partial || has('upstream')) out.upstream = cleanUpstream(input.upstream || {}, { allowNone: true });
+  if (has('routes')) out.routes = cleanRoutes(input.routes);
   if (has('forceHttps')) out.forceHttps = !!input.forceHttps;
   if (has('hsts')) out.hsts = !!input.hsts;
   if (has('maxBodyMb')) {
@@ -90,6 +118,44 @@ const GZIP = `    gzip on;
 `;
 const IMMUTABLE = 'expires 1y;\n        add_header Cache-Control "public, immutable";';
 
+/** The nginx location(s) for one extra path of a site. The prefix is stripped before the app sees it (unless the app is built for that base path). */
+function routeLocation(r, ctx, proxyPass) {
+  const p = r.path;
+  const slug = p.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const bare = `    location = ${p} {\n        return 301 ${p}/$is_args$args;\n    }\n`;
+  const head = `    # ---- ${p} ----\n`;
+  if (r.kind === 'redirect') return `${head}    location ^~ ${p}/ {\n        return ${r.permanent === false ? 302 : 301} ${r.url}$request_uri;\n    }\n    location = ${p} {\n        return ${r.permanent === false ? 302 : 301} ${r.url}$request_uri;\n    }`;
+  if (r.kind === 'proxy') {
+    const extra = `\n        proxy_set_header X-Forwarded-Prefix ${p};`;
+    if (!r.strip) return `${head}    location = ${p} {\n${proxyPass(r.url, extra)}\n    }\n    location ^~ ${p}/ {\n${proxyPass(r.url, extra)}\n    }`;
+    const target = r.url.replace(/\/+$/, '') + '/';
+    return `${head}${bare}    location ^~ ${p}/ {\n${proxyPass(target, extra)}\n    }`;
+  }
+  if (r.kind === 'static') {
+    return `${head}${bare}    location ^~ ${p}/ {\n        alias ${r.root.replace(/\/+$/, '')}/;\n        index index.html;\n        try_files $uri $uri/ ${r.spa ? `${p}/index.html` : '=404'};\n    }`;
+  }
+  // PHP behind a prefix: the front controller (index.php) answers every path that is not a real file
+  return `${head}${bare}    location ^~ ${p}/ {
+        alias ${r.root.replace(/\/+$/, '')}/;
+        index index.php index.html;
+        try_files $uri $uri/ @route_${slug};
+        location ~ \\.php$ {
+            fastcgi_pass ${r.fastcgi};
+            fastcgi_index index.php;
+            fastcgi_param SCRIPT_FILENAME $request_filename;
+            include fastcgi_params;
+            fastcgi_hide_header X-Powered-By;
+            fastcgi_read_timeout 120s;
+        }
+        location ~ /\\.(?!well-known) {
+            deny all;
+        }
+    }
+    location @route_${slug} {
+        rewrite ^ ${p}/index.php last;
+    }`;
+}
+
 /** Pure function: nginx configuration for one site. The framework (of the app, or detected from the folder) shapes the locations. */
 function renderNginx(site, ctx) {
   const names = [site.domain, ...(site.aliases || [])].join(' ');
@@ -104,7 +170,7 @@ function renderNginx(site, ctx) {
   const proxyExtra = { spring: ['proxy_buffer_size 16k;', 'proxy_buffers 8 16k;', 'proxy_busy_buffers_size 32k;', 'proxy_set_header X-Forwarded-Port $server_port;'],
     dotnet: ['proxy_buffer_size 16k;', 'proxy_buffers 8 16k;', 'proxy_busy_buffers_size 32k;', 'proxy_set_header X-Forwarded-Host $host;'],
     python: ['proxy_set_header X-Forwarded-Host $host;'] }[fw] || [];
-  const proxyBlock = (extra = '') => `        proxy_pass ${ctx.upstreamUrl};
+  const proxyPass = (target, extra = '') => `        proxy_pass ${target};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -113,6 +179,8 @@ function renderNginx(site, ctx) {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         proxy_read_timeout 120s;${proxyExtra.map((l) => `\n        ${l}`).join('')}${extra}`;
+  const proxyBlock = (extra = '') => proxyPass(ctx.upstreamUrl, extra);
+  const routeBlocks = (ctx.routes || []).map((r) => routeLocation(r, ctx, proxyPass)).join('\n');
   // Next.js and Nuxt fingerprint their build files: let browsers keep them for a year
   const hashed = { nextjs: '/_next/static/', nuxt: '/_nuxt/' }[fw];
   const hashedLocation = hashed && up.type !== 'static' && up.type !== 'redirect' ? `    location ${hashed} {\n${proxyBlock(`\n        ${IMMUTABLE}`)}\n    }\n` : '';
@@ -170,7 +238,8 @@ ${custom}`;
         add_header Cache-Control "public";
         try_files $uri =404;
     }`;
-  const proxyLocation = redirect || appLocations || `${hashedLocation}    location / {\n${body}\n    }`;
+  const rootLocation = up.type === 'none' ? '    location / {\n        return 404;\n    }' : (redirect || appLocations || `${hashedLocation}    location / {\n${body}\n    }`);
+  const proxyLocation = routeBlocks ? `${routeBlocks}\n${rootLocation}` : rootLocation;
 
   let out = `# Managed by Server Panel (site ${site.id}). Edit it in the panel; manual changes are overwritten.\n`;
   if (!tls) {
@@ -212,12 +281,18 @@ class DomainManager {
   /** Viewers get the site without its raw nginx text (it can reveal internal addresses); admins get everything. */
   publicSite(site, admin = true) {
     const app = site.upstream.type === 'app' ? this.deploy.apps.find((a) => a.id === site.upstream.appId) : null;
-    const out = { ...site, manual: !!site.rawConfig, appName: app ? app.name : null, upstreamLabel: this.upstreamLabel(site, app) };
+    const out = { ...site, routes: site.routes || [], manual: !!site.rawConfig, appName: app ? app.name : null, upstreamLabel: this.upstreamLabel(site, app) };
     if (!admin) { delete out.rawConfig; delete out.customConfig; }
     return out;
   }
   upstreamLabel(site, app) {
+    const n = (site.routes || []).length;
+    const base = this.rootLabel(site, app);
+    return n ? `${base} + ${n} path${n === 1 ? '' : 's'} (${site.routes.map((r) => r.path).join(', ')})` : base;
+  }
+  rootLabel(site, app) {
     const u = site.upstream;
+    if (u.type === 'none') return 'nothing at /';
     if (u.type === 'external') return `existing config (${u.kind}${u.root ? `: ${u.root}` : u.target ? `: ${u.target}` : ''})`;
     return u.type === 'app' ? `app: ${app ? app.name : '(deleted)'}${app ? ` (${P.BY_ID[app.framework || 'node'].label.split(' (')[0]})` : ''}` : u.type === 'url' ? u.url : u.type === 'php' ? `PHP site: ${u.root}` : u.type === 'redirect' ? `redirects to ${u.url}` : `static: ${u.root}`;
   }
@@ -232,6 +307,23 @@ class DomainManager {
       return P.resolve(app).mode === 'service' ? `http://127.0.0.1:${app.port}` : null;
     }
     return null;
+  }
+
+  /** Each extra path of a site resolved to what nginx needs: a proxy address, a folder to serve, PHP-FPM, or a redirect. */
+  routeCtx(site, fastcgi) {
+    fastcgi = fastcgi || this.config.phpSocket;
+    return (site.routes || []).map((r) => {
+      const u = r.upstream; const base = { path: r.path, strip: r.strip !== false };
+      if (u.type === 'url') return { ...base, kind: 'proxy', url: u.url };
+      if (u.type === 'redirect') return { ...base, kind: 'redirect', url: u.url, permanent: u.permanent !== false };
+      if (u.type === 'static') return { ...base, kind: 'static', root: u.root, spa: !!u.spa };
+      if (u.type === 'php') return { ...base, kind: 'php', root: u.root, fastcgi };
+      const app = this.deploy.apps.find((a) => a.id === u.appId);
+      if (!app) throw httpError(400, `The app at ${r.path} no longer exists`);
+      const cfg = P.resolve(app);
+      if (cfg.mode === 'service') return { ...base, kind: 'proxy', url: `http://127.0.0.1:${app.port}` };
+      return { ...base, kind: cfg.mode === 'php' ? 'php' : 'static', root: `${this.deploy.appDir(app)}/live`, spa: cfg.spa, fastcgi };
+    });
   }
 
   /** The framework that shapes this site's nginx locations: the app's own, or what was detected in the folder. */
@@ -297,11 +389,16 @@ else echo "kind=unknown"; fi
 
   /** Can the nginx user actually reach a folder? A parent folder it cannot enter is the classic cause of 403 errors. */
   async accessWarnings(site) {
+    const roots = [];
     const u = site.upstream || {};
-    let root = null;
-    if (u.type === 'php' || u.type === 'static') root = u.root;
-    else if (u.type === 'app') { const c = this.appCtx(site); root = c ? c.root : null; }
-    if (!root) return [];
+    if (u.type === 'php' || u.type === 'static') roots.push(u.root);
+    else if (u.type === 'app') { const c = this.appCtx(site); if (c) roots.push(c.root); }
+    if ((site.routes || []).length) for (const r of this.routeCtx(site)) if (r.root) roots.push(r.root);
+    const out = [];
+    for (const root of [...new Set(roots)]) out.push(...(await this.accessWarningsFor(site, root)));
+    return out;
+  }
+  async accessWarningsFor(site, root) {
     const host = this.servers.entry(site.serverId).host;
     const user = this.config.webUser;
     const script = `USE_SUDO=${host.useSudo ? 1 : 0}
@@ -388,7 +485,14 @@ echo "selinux=$(getenforce 2>/dev/null)"
       const log = await host.runPriv('tail', ['-n', '4', `${this.config.nginxLogDir}/${site.domain}.error.log`]);
       if (log.ok && log.stdout.trim()) detail += `\nLast nginx errors:\n${log.stdout.trim().replace(/, client: .*?,/, ',')}`;
     }
-    add('request', 'A request to this site works', bad ? 'bad' : warn ? 'warn' : 'ok', detail);
+    if (u.type === 'none') add('request', 'The site answers (nothing is served at /, only the paths below)', code === 404 ? 'ok' : bad ? 'bad' : 'ok', code === 404 ? 'As intended: / answers 404 and each path has its own app.' : detail);
+    else add('request', 'A request to this site works', bad ? 'bad' : warn ? 'warn' : 'ok', detail);
+    // every extra path gets its own real request
+    for (const r of site.routes || []) {
+      const rc = await host.run('curl', ['-sS', '-k', '-o', '/dev/null', '-m', '15', '-w', '%{http_code}', '--resolve', `${site.domain}:${port}:127.0.0.1`, `${tls ? 'https' : 'http'}://${site.domain}${r.path}/`], { timeout: 25000 }).catch(() => ({ stdout: '', stderr: 'failed' }));
+      const k = Number(String(rc.stdout || '').trim());
+      add(`route:${r.path}`, `${r.path} answers`, !k || k >= 500 ? 'bad' : k >= 400 ? 'warn' : 'ok', k ? `${r.path}/ answered ${k}${k >= 400 ? '. The app may not be running, or was built for a different base path.' : '.'}` : `No answer for ${r.path}/: ${(rc.stderr || '').trim().split('\n').pop() || 'connection failed'}.`);
+    }
     return { checks, ok: !checks.some((x) => x.status === 'bad') };
   }
 
@@ -417,8 +521,10 @@ echo ok`;
       const clash = all.find((n) => theirs.includes(n));
       if (clash && s.serverId === serverId) throw httpError(409, `${clash} is already configured on this server`);
     }
-    if (v.upstream && v.upstream.type === 'app') {
-      const app = this.deploy.apps.find((a) => a.id === v.upstream.appId && a.serverId === serverId);
+    const ups = [v.upstream, ...(v.routes || []).map((r) => r.upstream)].filter(Boolean);
+    for (const u of ups) {
+      if (u.type !== 'app') continue;
+      const app = this.deploy.apps.find((a) => a.id === u.appId && a.serverId === serverId);
       if (!app) throw httpError(400, 'That app does not exist on this server');
     }
   }
@@ -469,7 +575,7 @@ echo ok`;
     const http2 = version[0] > 1 || (version[0] === 1 && (version[1] > 25 || (version[1] === 25 && version[2] >= 1))) ? 'directive' : 'listen';
     const fastcgi = site.rawConfig ? null : await this.fastcgiFor(host);
     const conf = site.rawConfig ? site.rawConfig : renderNginx(site, {
-      ipv6: await this.hasIpv6(host), upstreamUrl: this.upstreamUrl(site), app: this.appCtx(site, fastcgi), framework: this.frameworkOf(site), tlsActive: !!site.tls, letsencryptDir: this.config.letsencryptDir,
+      ipv6: await this.hasIpv6(host), upstreamUrl: this.upstreamUrl(site), app: this.appCtx(site, fastcgi), routes: this.routeCtx(site, fastcgi), framework: this.frameworkOf(site), tlsActive: !!site.tls, letsencryptDir: this.config.letsencryptDir,
       acmeRoot: this.config.acmeRoot, logDir: this.config.nginxLogDir, http2,
     });
     const p = this.confPath(site);
@@ -504,7 +610,7 @@ echo ok`;
     const version = (await this.nginxVersion(host).catch(() => null)) || [1, 28, 0];
     const http2 = version[0] > 1 || version[1] > 25 || (version[1] === 25 && version[2] >= 1) ? 'directive' : 'listen';
     const fastcgi = await this.fastcgiFor(host);
-    return renderNginx(site, { ipv6: await this.hasIpv6(host), upstreamUrl: this.upstreamUrl(site), app: this.appCtx(site, fastcgi), framework: this.frameworkOf(site), tlsActive: !!site.tls, letsencryptDir: this.config.letsencryptDir, acmeRoot: this.config.acmeRoot, logDir: this.config.nginxLogDir, http2 });
+    return renderNginx(site, { ipv6: await this.hasIpv6(host), upstreamUrl: this.upstreamUrl(site), app: this.appCtx(site, fastcgi), routes: this.routeCtx(site, fastcgi), framework: this.frameworkOf(site), tlsActive: !!site.tls, letsencryptDir: this.config.letsencryptDir, acmeRoot: this.config.acmeRoot, logDir: this.config.nginxLogDir, http2 });
   }
 
   // ------------------------------------------------------------------ editing nginx files directly
@@ -631,6 +737,7 @@ echo ok`;
 
   async create(serverId, input, user) {
     const v = cleanSite(input);
+    if (v.upstream.type === 'none' && !(v.routes || []).length) throw httpError(400, 'Add at least one path, or choose what answers at /');
     this.validateOwnership(serverId, v);
     const site = {
       id: crypto.randomUUID(), serverId, aliases: [], forceHttps: true, hsts: false, maxBodyMb: 10, customConfig: '', ...v,
@@ -648,8 +755,10 @@ echo ok`;
     // a hand-written nginx file is never silently replaced: choosing a new target means switching back to a generated file
     if (site.rawConfig && v.upstream && v.rawConfig === undefined) throw httpError(409, 'This domain uses an nginx file that was written by hand, so changing where it points would have no effect. Switch it back to generated first (your original file is saved next to it).');
     if (v.domain && v.domain !== site.domain) throw httpError(400, 'The primary domain cannot be changed; add a new domain instead');
+    if (site.rawConfig && v.routes !== undefined && v.rawConfig === undefined) throw httpError(409, 'This domain uses an nginx file that was written by hand, so extra paths would have no effect. Switch it to a generated configuration first.');
     this.validateOwnership(site.serverId, v, id);
     const next = { ...site, ...v };
+    if (next.upstream.type === 'none' && !(next.routes || []).length) throw httpError(400, 'Add at least one path, or choose what answers at /');
     await this.apply(next);
     Object.assign(site, v);
     this.store.save();
@@ -799,4 +908,4 @@ echo ok`;
   }
 }
 
-module.exports = { DomainManager, renderNginx, cleanSite, MAP_CONF, HOST_RE };
+module.exports = { DomainManager, renderNginx, cleanSite, cleanRoutes, MAP_CONF, HOST_RE };
