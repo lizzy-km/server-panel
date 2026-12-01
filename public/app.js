@@ -2090,43 +2090,104 @@ function pageServers() {
 
 // ---------------------------------------------------------------- users
 function pageUsers() {
-  const box = h('div', { class: 'card' });
+  const box = h('div', { class: 'card' }), strip = h('div', { class: 'strip hidden' }), warn = h('div', {});
   async function load() {
     const r = await api('/api/users');
+    const admins = r.users.filter((u) => u.role === 'admin'), with2 = r.users.filter((u) => u.totp).length;
+    strip.className = 'strip';
+    strip.replaceChildren(h('span', { class: 'label' }, `${r.users.length} user${r.users.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `${admins.length} admin${admins.length === 1 ? '' : 's'} · ${with2} of ${r.users.length} use two-step verification`));
+    const open = admins.filter((u) => !u.totp);
+    warn.replaceChildren(open.length ? h('div', { class: 'alert' }, `Admin ${open.map((u) => u.username).join(', ')} ${open.length === 1 ? 'has' : 'have'} no two-step verification. Admins can run commands on your servers, so turn it on: click your name at the bottom of the menu, then Two-step verification.`) : null);
     box.replaceChildren(dataTable({
-      columns: [{ key: 'username', label: 'Username' }, { key: 'role', label: 'Role', render: (u) => h('span', { class: 'badge ' + (u.role === 'admin' ? 'warn' : '') }, u.role) }, { key: 'totp', label: '2-step', render: (u) => (u.totp ? h('span', { class: 'badge ok' }, 'on') : h('span', { class: 'muted' }, 'off')) }, { key: 'created', label: 'Created', render: (u) => fmt.date(Date.parse(u.created)) }],
-      rows: r.users,
+      columns: [
+        { key: 'username', label: 'Username', phone: 'title', render: (u) => h('span', {}, h('b', {}, u.username), u.id === state.user.id ? h('span', { class: 'muted' }, ' (you)') : null) },
+        { key: 'role', label: 'Role', render: (u) => h('span', { class: 'badge ' + (u.role === 'admin' ? 'warn' : ''), title: u.role === 'admin' ? 'Full control' : 'Read-only monitoring' }, u.role) },
+        { key: 'totp', label: '2-step', render: (u) => (u.totp ? h('span', { class: 'badge ok' }, 'on') : h('span', { class: 'badge ' + (u.role === 'admin' ? 'bad' : ''), title: 'Sign-in needs only the password' }, 'off')) },
+        { key: 'created', label: 'Created', phone: 'hide', render: (u) => fmt.date(Date.parse(u.created)) },
+      ],
+      rows: r.users, sort: undefined,
       rowActions: (u) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
         h('button', { class: 'sm', cmd: 'panel: changes this panel account only', onclick: async () => { const pw = await promptDialog(`New password for ${u.username}`, 'At least 10 characters', '', { type: 'password' }); if (pw) try { await api('/api/users/password', { method: 'POST', body: { id: u.id, password: pw } }); toast('Password updated'); } catch (e) { fail(e); } } }, 'Reset password'),
-        u.totp ? h('button', { class: 'sm', cmd: 'panel: removes this account\'s second sign-in step', onclick: async () => { if (await confirmDialog('Turn off two-step verification?', `${u.username} will sign in with the password only until they set it up again, and is signed out everywhere.`, 'Turn off')) try { await api('/api/users/2fa/reset', { method: 'POST', body: { id: u.id } }); toast('Two-step verification reset'); load(); } catch (e) { fail(e); } } }, 'Reset 2-step') : null,
-        u.id === state.user.id ? null : h('button', { class: 'sm danger', cmd: 'panel: deletes this panel account', onclick: async () => { if (await confirmDialog('Delete user?', u.username, 'Delete')) try { await api('/api/users?id=' + encodeURIComponent(u.id), { method: 'DELETE' }); load(); } catch (e) { fail(e); } } }, 'Delete')),
+        (u.totp || u.id !== state.user.id) ? actionMenu([
+          u.totp ? { label: 'Reset 2-step…', cmd: 'panel: removes this account\'s second sign-in step', onclick: async () => { if (await confirmDialog('Turn off two-step verification?', `${u.username} will sign in with the password only until they set it up again, and is signed out everywhere.`, 'Turn off')) try { await api('/api/users/2fa/reset', { method: 'POST', body: { id: u.id } }); toast('Two-step verification reset'); load(); } catch (e) { fail(e); } } } : null,
+          u.id === state.user.id ? null : { label: 'Delete user…', cls: 'danger', cmd: 'panel: deletes this panel account', onclick: async () => { if (await confirmDialog('Delete user?', `${u.username} can no longer sign in. Their past actions stay in the audit log.`, 'Delete')) try { await api('/api/users?id=' + encodeURIComponent(u.id), { method: 'DELETE' }); load(); } catch (e) { fail(e); } } },
+        ], 'User options') : null),
     }));
   }
   function add() {
-    const un = h('input'), pw = h('input', { type: 'password', autocomplete: 'new-password' });
-    const role = h('select', {}, h('option', { value: 'viewer' }, 'Viewer (read-only monitoring)'), h('option', { value: 'admin' }, 'Admin (full control)'));
-    modal('Add user', h('div', {}, h('div', { class: 'field' }, h('label', {}, 'Username'), un), h('div', { class: 'field' }, h('label', {}, 'Password (min 10)'), pw), h('div', { class: 'field' }, h('label', {}, 'Role'), role)), {
-      actions: [{ label: 'Cancel', onclick: (c) => c() }, { label: 'Create', cls: 'primary', onclick: async (c) => { try { await api('/api/users', { method: 'POST', body: { username: un.value, password: pw.value, role: role.value } }); c(); load(); } catch (e) { fail(e); } } }],
+    const un = h('input', { autocomplete: 'off', placeholder: 'e.g. maria' }), pw = h('input', { type: 'password', autocomplete: 'new-password' });
+    const role = h('select', {}, h('option', { value: 'viewer' }, 'Viewer: read-only monitoring'), h('option', { value: 'admin' }, 'Admin: full control, can run commands'));
+    const hint = h('div', { class: 'muted', style: { fontSize: '12px' } });
+    const err = h('div', { class: 'alert crit hidden', role: 'alert' });
+    const sync = () => { hint.textContent = role.value === 'admin' ? 'Admins can deploy, edit files, open a shell and change settings on every server. Give this role sparingly.' : 'Viewers can see dashboards, processes, logs and lists, but cannot change anything.'; };
+    role.onchange = sync; sync();
+    modal('Add user', h('div', { style: { display: 'grid', gap: '10px' } }, err, h('div', { class: 'field', style: { margin: 0 } }, h('label', {}, 'Username'), un, h('div', { class: 'muted', style: { fontSize: '12px' } }, '2 to 32 characters: letters, digits, . _ -')), h('div', { class: 'field', style: { margin: 0 } }, h('label', {}, 'Password'), pw, h('div', { class: 'muted', style: { fontSize: '12px' } }, 'At least 10 characters. They can change it after signing in.')), h('div', { class: 'field', style: { margin: 0 } }, h('label', {}, 'Role'), role, hint)), {
+      actions: [{ label: 'Cancel', onclick: (c) => c() }, { label: 'Create', cls: 'primary', onclick: async (c) => { try { await api('/api/users', { method: 'POST', body: { username: un.value.trim(), password: pw.value, role: role.value } }); c(); toast(`${un.value.trim()} added`); load(); } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); } } }],
     });
   }
   load().catch(fail);
-  return h('div', {}, pageHeader('Users', 'Viewers can monitor; admins can change things', h('button', { class: 'primary', cmd: 'panel: creates a panel account', onclick: add }, 'Add user')), box);
+  return h('div', {}, pageHeader('Users', 'Viewers can monitor; admins can change things', h('button', { class: 'primary', cmd: 'panel: creates a panel account', onclick: add }, 'Add user')), strip, warn, box);
 }
 
 // ---------------------------------------------------------------- audit
+/** Which group of the audit filter an action belongs to. */
+function auditGroup(a) {
+  if (/^(login|logout|setup|two_step|password|user_)/.test(a)) return 'signin';
+  if (/^(file|files_|ssh_file|nginx_file)/.test(a)) return 'files';
+  if (/^(docker|compose|registry)/.test(a)) return 'containers';
+  if (/^(db_|mysql_)/.test(a)) return 'databases';
+  return 'server';
+}
+const auditLabel = (a) => { const t = String(a).replace(/_/g, ' ').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
+function auditAgo(ms) {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return fmt.date(ms);
+}
 function pageAudit() {
-  const box = h('div', { class: 'card' });
-  const search = h('input', { class: 'grow', placeholder: 'Filter…', oninput: () => draw() });
-  let rows = [];
+  const box = h('div', { class: 'card' }), strip = h('div', { class: 'strip hidden' }), seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Kind' });
+  const search = h('input', { class: 'grow', placeholder: 'Filter…', 'aria-label': 'Filter', oninput: () => draw() });
+  const who = h('select', { 'aria-label': 'User', onchange: () => draw() }), where = h('select', { 'aria-label': 'Server', onchange: () => draw() });
+  const csvBtn = h('button', { cmd: 'panel: downloads the entries shown as a CSV file', onclick: () => csv() }, 'Download CSV');
+  const GROUPS = [['all', 'All'], ['signin', 'Sign-ins & users'], ['files', 'Files'], ['containers', 'Containers'], ['databases', 'Databases'], ['server', 'Server & apps']];
+  let rows = [], group = 'all', shown = [], full = false;
+  function fillSelect(sel, label, values) {
+    const cur = sel.value; sel.replaceChildren(h('option', { value: '' }, label), ...values.map((v) => h('option', { value: v }, v))); sel.value = values.includes(cur) ? cur : '';
+  }
+  function csv() {
+    const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const text = ['time,user,server,action,detail,ip', ...shown.map((r) => [r.ts, r.user, r.server, r.action, r.detail, r.ip].map(q).join(','))].join('\n');
+    const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: `audit-${new Date().toISOString().slice(0, 10)}.csv` });
+    document.body.append(a); a.click(); a.remove();
+  }
   function draw() {
+    const day = Date.now() - 86400000;
+    const failed = rows.filter((r) => r.action === 'login_failed' && Date.parse(r.ts) > day);
+    if (failed.length) { strip.className = 'strip'; strip.replaceChildren(h('span', { class: 'badge bad' }, `${failed.length} failed sign-in${failed.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `in the last 24 hours from ${new Set(failed.map((r) => r.ip)).size} address(es). `), h('button', { class: 'sm', onclick: () => { group = 'signin'; search.value = 'login_failed'; draw(); } }, 'Show them')); } else strip.className = 'strip hidden';
+    fillSelect(who, 'All users', [...new Set(rows.map((r) => r.user).filter(Boolean))].sort());
+    fillSelect(where, 'All servers', [...new Set(rows.map((r) => r.server).filter(Boolean))].sort());
+    const base = rows.filter((r) => (!who.value || r.user === who.value) && (!where.value || r.server === where.value));
+    seg.replaceChildren(...GROUPS.map(([k, label]) => h('button', { class: group === k ? 'active' : '', 'aria-pressed': String(group === k), onclick: () => { group = k; draw(); } }, label, h('span', { class: 'cnt' }, String(k === 'all' ? base.length : base.filter((r) => auditGroup(r.action) === k).length)))));
+    shown = base.filter((r) => group === 'all' || auditGroup(r.action) === group);
+    const needle = search.value.trim().toLowerCase();
+    if (needle) shown = shown.filter((r) => [r.user, r.server, r.action, r.detail, r.ip].some((v) => String(v ?? '').toLowerCase().includes(needle)));
+    shown = [...shown].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts));
+    csvBtn.disabled = !shown.length;
     box.replaceChildren(dataTable({
-      columns: [{ key: 'ts', label: 'Time', render: (r) => fmt.date(Date.parse(r.ts)) }, { key: 'user', label: 'User' }, { key: 'server', label: 'Server' }, { key: 'action', label: 'Action', render: (r) => h('span', { class: 'badge ' + (r.action === 'login_failed' ? 'bad' : '') }, r.action) }, { key: 'detail', label: 'Detail', wrap: true }, { key: 'ip', label: 'IP' }],
-      rows, filterText: search.value, empty: 'No audit entries yet',
+      columns: [
+        { key: 'ts', label: 'Time', phone: 'title', render: (r) => h('span', { title: new Date(r.ts).toLocaleString() }, auditAgo(Date.parse(r.ts))) },
+        { key: 'user', label: 'User' }, { key: 'server', label: 'Server', phone: 'hide' },
+        { key: 'action', label: 'Action', render: (r) => h('span', { class: 'badge ' + (r.action === 'login_failed' ? 'bad' : ''), title: r.action }, auditLabel(r.action)) },
+        { key: 'detail', label: 'Detail', wrap: true }, { key: 'ip', label: 'IP', phone: 'hide' },
+      ],
+      rows: shown, limit: full ? undefined : 100, onShowAll: () => { full = true; draw(); }, empty: rows.length ? 'Nothing matches these filters' : 'No audit entries yet',
     }));
   }
   async function load() { rows = (await api('/api/audit?limit=500')).entries; draw(); }
   poll(load, 10000);
-  return h('div', {}, pageHeader('Audit log', 'Sign-ins and every state-changing action'), h('div', { class: 'toolbar' }, search), box);
+  return h('div', {}, pageHeader('Audit log', 'Sign-ins and every state-changing action', csvBtn), strip, h('div', { class: 'toolbar' }, seg), h('div', { class: 'toolbar' }, search, who, where), box);
 }
 
 // ---------------------------------------------------------------- boot
