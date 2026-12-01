@@ -42,7 +42,8 @@ if [ -z "$BHOME" ] || ! as "$GIT_USER" test -w "$BHOME" 2>/dev/null; then BHOME=
 LOW=""; command -v nice >/dev/null 2>&1 && LOW="nice -n 10"
 # build commands: as the git owner, with its own HOME, at low priority (a small server must stay answering)
 bld() { as "$GIT_USER" $LOW env HOME="$BHOME" "$@"; }
-g() { bld git -c safe.directory='*' -C "$APP" "$@"; }
+# file permissions are not content: a chmod / chown of the folder must not look like an edit (and must not block a deploy)
+g() { bld git -c safe.directory='*' -c core.fileMode=false -C "$APP" "$@"; }
 art() { as "$RUN_USER" sh -c 'cd "$1" && shift && php artisan "$@" --no-interaction' _ "$APP" "$@"; }
 `;
 
@@ -88,7 +89,8 @@ echo "@@FROM $FROM"
 echo "Now at \${FROM:0:7}: $(g log -1 --pretty=%s | head -c 120)"
 DIRTY=$(g status --porcelain --untracked-files=no)
 if [ -n "$DIRTY" ]; then
-  echo "Files changed on the server (not committed):"; echo "$DIRTY" | head -15 | sed 's/^/   /'
+  echo "Files with different content on the server (not committed):"; echo "$DIRTY" | head -15 | sed 's/^/   /'
+  if g diff --ignore-cr-at-eol --quiet 2>/dev/null; then echo "   (the only difference is line endings, CRLF vs LF: safe to discard)"; fi
   if [ "$DISCARD" = 1 ]; then echo "These changes will be thrown away (you chose to discard them)."; g reset --hard -q
   else echo "!! Stopped so nothing is lost. Commit or restore these files, or tick 'Discard changes made on the server' and re-deploy."; exit 1; fi
 fi

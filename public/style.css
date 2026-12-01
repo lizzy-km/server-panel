@@ -342,3 +342,5 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .pin-open { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 6px 8px; cursor: pointer; color: inherit; max-width: 240px; }
 .pin-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.star.on svg, .star.on svg { fill: #f5b301; stroke: #f5b301; }
+
+.dbtree button.sysdb { opacity: .6; }

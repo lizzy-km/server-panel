@@ -57,7 +57,7 @@ echo "configCached=$([ -f "$P/bootstrap/cache/config.php" ] && echo 1 || echo 0)
 echo "logFile=$(ls -1t "$P"/storage/logs/*.log 2>/dev/null | head -1 | xargs -r basename)"
 echo "git=$([ -d "$P/.git" ] && echo 1 || echo 0)"
 if [ -d "$P/.git" ]; then
-  G="git -c safe.directory=* -C $P"
+  G="git -c safe.directory=* -c core.fileMode=false -C $P"
   echo "gitRemote=$($G config --get remote.origin.url 2>/dev/null | sed -E 's#(https?://)[^@/]*@#\\1#')"
   echo "gitBranch=$($G rev-parse --abbrev-ref HEAD 2>/dev/null)"
   echo "gitCommit=$($G rev-parse HEAD 2>/dev/null)"
