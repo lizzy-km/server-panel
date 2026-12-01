@@ -30,6 +30,17 @@ function pageBackups() {
   async function load() {
     const [d, a] = await Promise.all([api('/api/backups'), api('/api/apps').catch(() => ({ apps: [] }))]);
     data = d; apps = a.apps;
+    // how long a scheduled job may go without a backup before it is called overdue
+    const GRACE = { hourly: 3 * 3600e3, daily: 36 * 3600e3, weekly: 9 * 86400e3 };
+    const issues = [];
+    for (const j of d.jobs) {
+      if (j.last && j.last.status !== 'ok') issues.push(`${j.name}: the last backup ${j.last.status === 'ok-not-uploaded' ? 'was saved but not copied to S3' : 'failed'}.`);
+      else if (j.last && GRACE[j.schedule.kind] && Date.now() - runDate(j.last.run) > GRACE[j.schedule.kind]) issues.push(`${j.name}: no backup for ${ago(runDate(j.last.run)).replace(' ago', '')}, but it is scheduled ${j.schedule.kind}.`);
+      if (j.timer && j.timer.scheduled && !j.timer.active) issues.push(`${j.name}: its schedule timer is not active on the server, so it will not run by itself. Edit the job and save it again.`);
+    }
+    const lastAt = d.jobs.map((j) => (j.last ? runDate(j.last.run) : 0)).sort((x, y) => y - x)[0];
+    const offsite = d.jobs.filter((j) => j.s3.enabled).length;
+    const strip = d.jobs.length ? h('div', { class: 'strip' }, h('span', { class: 'label' }, `${d.jobs.length} backup job${d.jobs.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `${lastAt ? `last backup ${ago(lastAt)}` : 'nothing backed up yet'} · ${offsite} of ${d.jobs.length} copied off the server`)) : null;
     const cards = d.jobs.map((j) => itemCard({
       title: j.name,
       badge: runBadge(j.last),
@@ -37,7 +48,8 @@ function pageBackups() {
       meta: [
         ['Backs up', h('div', {}, j.sources.map((src) => h('div', {}, sourceText(src, apps))))],
         ['When', h('span', {}, scheduleText(j.schedule), j.timer && j.timer.scheduled && !j.timer.active ? h('span', { class: 'badge bad', style: { marginLeft: '6px' } }, 'timer not active') : null)],
-        ['Keeps', `${j.keep}${j.s3.enabled ? ' + S3' : ''}`],
+        ['Keeps', `${j.keep} backup${j.keep === 1 ? '' : 's'}`],
+        ['Off-server copy', j.s3.enabled ? h('span', { class: 'badge ok' }, `S3: ${j.s3.bucket}`) : h('span', { class: 'badge warn', title: 'If the disk or the server is lost, these backups are lost with it. Turn on the S3 copy in Edit.' }, 'none: only on this server')],
       ],
       actions: [
         h('button', { class: 'sm primary', disabled: j.running, cmd: `bash /opt/panel-backups/${j.id}.sh   # the same script the timer runs\nmysqldump / pg_dump <db> | gzip > .../<time>/db-<engine>-<db>.sql.gz   # per database\ntar -czf .../<time>/files-N.tar.gz -C / <folder>   # per folder\ngzip -t / tar -tzf   # verifies every file\naws s3 cp ... --recursive   # only if S3 is on\n# then removes backups beyond the newest ${j.keep}`, onclick: () => runNow(j) }, j.running ? 'Running…' : 'Back up now'),
@@ -46,8 +58,8 @@ function pageBackups() {
         actionMenu([{ label: 'Delete job…', cls: 'danger', cmd: `systemctl disable --now panel-backup-${j.id}.timer\nrm /etc/systemd/system/panel-backup-${j.id}.{timer,service} /opt/panel-backups/${j.id}.sh\nrm -rf <backup folder>/${j.id}   # only if you choose to delete the files`, onclick: () => deleteJob(j, load) }]),
       ],
     }));
-    box.replaceChildren(
-      cards.length ? h('div', { class: 'items' }, cards) : h('div', { class: 'card empty' }, 'No backup jobs yet. Create one to protect your databases and files, then schedule it so it runs by itself.'),
+    box.replaceChildren(strip, issues.length ? h('div', { class: 'alert' }, h('b', {}, issues.length === 1 ? 'One thing needs attention' : `${issues.length} things need attention`), h('ul', { style: { margin: '6px 0 0', paddingLeft: '18px' } }, issues.map((m) => h('li', {}, m)))) : null,
+      cards.length ? h('div', { class: 'items' }, cards) : h('div', { class: 'card empty' }, h('p', {}, 'No backup jobs yet.'), h('p', { class: 'muted' }, 'A job saves databases, app data and folders, keeps the newest few, and can run by itself on a schedule.'), h('button', { class: 'primary', onclick: () => jobDialog(null, apps, d, load) }, 'Create the first backup job')),
       h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '14px' } }, `Backups are stored on the server in ${d.defaults.root} and scheduled with systemd timers on the server itself, so they keep running even when this panel is closed. Restoring a database replaces it after saving a safety copy; restoring files goes to a separate folder unless you choose to overwrite.`));
   }
   load().catch(fail);

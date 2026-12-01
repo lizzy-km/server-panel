@@ -56,7 +56,14 @@ function pageSshConfig() {
         h('summary', {}, h('span', {}, g), managedHere ? h('span', { class: 'badge ok', style: { marginLeft: '8px' } }, `${managedHere} set by the panel`) : null),
         h('div', { class: 'sec-body' }, ...rows(g)));
     });
-    content.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'muted', style: { marginBottom: '8px' } }, `Port ${ov.port} (read-only) · the panel connects as ${ov.user}`),
+    const eff = (k) => String(ov.effective[k] || '').toLowerCase();
+    const pill = (label, value, level, tip) => h('span', { class: 'badge ' + level, title: tip || '', style: { marginRight: '6px' } }, `${label}: ${value || 'default'}`);
+    const posture = h('div', { style: { margin: '0 0 12px' } },
+      pill('Root login', eff('permitrootlogin'), eff('permitrootlogin') === 'yes' ? 'bad' : 'ok', 'Logging in as root over SSH. “no” or “prohibit-password” is safer.'),
+      pill('Password login', eff('passwordauthentication'), eff('passwordauthentication') === 'no' ? 'ok' : 'warn', 'With password login on, anyone on the internet can keep guessing. Keys only is safer.'),
+      pill('Key login', eff('pubkeyauthentication'), eff('pubkeyauthentication') === 'no' ? 'bad' : 'ok', 'The panel itself needs this.'),
+      eff('permitemptypasswords') === 'yes' ? pill('Empty passwords', 'allowed', 'bad') : null);
+    content.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'muted', style: { marginBottom: '8px' } }, `Port ${ov.port} (read-only) · the panel connects as ${ov.user}`), posture,
       ...sections, h('div', { class: 'sticky-bar' }, go)));
   }
 
@@ -88,7 +95,7 @@ function pageSshConfig() {
     add.onclick = act(add, async () => { await api('/api/ssh/keys', { method: 'POST', body: { key: key.value } }); toast('Key added'); await keysTab(); });
     content.replaceChildren(h('div', { class: 'card' }, h('h2', {}, `Keys that may log in as ${r.user}`), h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '8px' } }, r.path),
       r.keys.length ? dataTable({
-        columns: [{ key: 'type', label: 'Type' }, { key: 'comment', label: 'Comment', render: (k) => h('span', {}, k.comment || '–', k.panel ? h('span', { class: 'badge ok', style: { marginLeft: '6px' } }, 'used by the panel') : null, k.valid === false ? h('span', { class: 'badge crit' }, 'not a valid key line') : null) }, { key: 'fingerprint', label: 'Fingerprint', render: (k) => h('code', { class: 'mono' }, k.fingerprint) }],
+        columns: [{ key: 'type', label: 'Type', phone: 'hide' }, { key: 'comment', label: 'Comment', phone: 'title', render: (k) => h('span', {}, k.comment || '–', k.panel ? h('span', { class: 'badge ok', style: { marginLeft: '6px' } }, 'used by the panel') : null, k.valid === false ? h('span', { class: 'badge crit' }, 'not a valid key line') : null) }, { key: 'fingerprint', label: 'Fingerprint', render: (k) => h('code', { class: 'mono' }, k.fingerprint) }],
         rows: r.keys, empty: '',
         rowActions: (k) => (k.valid === false ? null : h('button', { class: 'sm danger', disabled: k.panel, cmd: `remove this key's line from ${r.path}   # refused for the key the panel uses and for the last key`, onclick: async () => { if (!(await confirmDialog('Remove this key?', `${k.comment || k.fingerprint} will no longer be able to log in.`, 'Remove'))) return; try { await api(`/api/ssh/keys?fingerprint=${encodeURIComponent(k.fingerprint)}`, { method: 'DELETE' }); toast('Key removed'); await keysTab(); } catch (e) { fail(e); } } }, 'Remove')),
       }) : h('div', { class: 'empty' }, 'No keys in this file.')),
