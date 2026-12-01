@@ -117,13 +117,14 @@ function pageLaravelDetail(id) {
       pageHeader(app.name, `${app.path}${data.sites.length ? ' · ' + data.sites.map((s) => s.domain).join(', ') : ''}`,
         h('span', { class: 'badge' }, `Laravel ${info.laravel || '?'}`), h('span', { class: 'badge' }, `PHP ${info.php || '?'}`),
         info.maintenance ? h('span', { class: 'badge warn' }, 'maintenance mode') : h('span', { class: 'badge ok' }, 'live'),
+        admin ? btn('Re-deploy', async () => redeployDialog(), 'primary', 'git fetch origin && git merge --ff-only origin/<branch>   # as the owner of .git\ncomposer install --no-dev --optimize-autoloader\nphp artisan migrate --force   # only if you tick it\nphp artisan optimize:clear; queue:restart; systemctl reload php-fpm') : null,
         admin ? btn(info.maintenance ? 'Go live' : 'Maintenance mode', async () => { const r = await run(info.maintenance ? 'up' : 'down', info.maintenance ? {} : { confirm: { title: 'Enable maintenance mode?', text: 'Visitors will see a 503 “be right back” page until you switch it off.', label: 'Enable' } }); if (r) toast(r.ok ? (info.maintenance ? 'App is live' : 'Maintenance mode on') : r.output, !r.ok); drawTabs(); }, info.maintenance ? 'primary' : '', artisanCmd(app, info.maintenance ? 'up' : 'down')) : null));
   }
 
   function drawTabs() {
     content.replaceChildren(tabs([
       { id: 'overview', label: 'Overview', render: overview },
-      ...(admin ? [{ id: 'commands', label: 'Commands', render: commands }, { id: 'env', label: '.env', render: envEditor }, { id: 'logs', label: 'Logs', render: logs }] : []),
+      ...(admin ? [{ id: 'deploys', label: `Deployments${(data.app.redeploys || []).length ? ` (${data.app.redeploys.length})` : ''}`, render: deployments }, { id: 'commands', label: 'Commands', render: commands }, { id: 'env', label: '.env', render: envEditor }, { id: 'logs', label: 'Logs', render: logs }] : []),
       { id: 'settings', label: 'Settings', render: settings },
     ], tabId, (p) => { tabId = p; }));
   }
@@ -137,6 +138,79 @@ function pageLaravelDetail(id) {
         h('div', { class: 'card' }, h('h2', {}, 'Application'), factsTable(info)),
         h('div', { class: 'card' }, h('h2', {}, 'Domains'), data.sites.length ? h('div', {}, data.sites.map((s) => h('div', { style: { margin: '6px 0' } }, h('a', { href: `#/domains/${s.id}` }, s.domain), s.https ? ' 🔒' : ' (HTTP only)'))) : h('div', { class: 'muted' }, 'No nginx site points at this folder’s public/ directory yet. Adopt it from the Domains page.'),
           h('div', { class: 'muted', style: { marginTop: '12px', fontSize: '12.5px' } }, `artisan commands run as “${app.runUser || 'the SSH user'}”, the owner of storage/, so cache and log files keep the right owner.`))));
+  }
+
+
+  // ---- re-deploy: pull, install, migrate, cache, reload
+  async function redeployDialog(presetRef = '', rollbackTo = null) {
+    const err = h('div', { class: 'alert crit hidden', role: 'alert', style: { whiteSpace: 'pre-wrap' } });
+    const body = h('div', { style: { display: 'grid', gap: '12px' } });
+    const ref = h('input', { placeholder: 'current branch', value: presetRef, 'aria-label': 'Branch, tag or commit', autocomplete: 'off', spellcheck: false });
+    const checks = {};
+    const check = (key, label, hint, on) => { const i = h('input', { type: 'checkbox', checked: !!on }); checks[key] = i; return h('label', { class: 'row', style: { alignItems: 'flex-start', gap: '8px', margin: '4px 0' } }, i, h('span', {}, h('b', {}, label), hint ? h('div', { class: 'muted', style: { fontSize: '12px' } }, hint) : null)); };
+    const go = h('button', { class: 'primary', disabled: true }, rollbackTo ? 'Roll back' : 'Re-deploy');
+    const show = (m) => { err.textContent = m || ''; err.classList.toggle('hidden', !m); };
+    let pv = null;
+    async function inspectIt() {
+      show(''); go.disabled = true; body.replaceChildren(h('div', { class: 'muted' }, 'Fetching from the repository…'));
+      try { pv = await api('/api/laravel/redeploy/preview', { method: 'POST', body: { id, ref: ref.value.trim() } }); } catch (e) { body.replaceChildren(); show(e.message); return; }
+      const target = pv.target || ref.value.trim();
+      const news = pv.behind > 0;
+      const summary = h('div', { class: 'notice' },
+        h('div', {}, 'On the server now: ', h('b', {}, `${pv.current}${pv.current === 'HEAD' ? ' (detached)' : ''} @ ${shortSha(pv.sha)}`), ` ${pv.subject}`),
+        pv.kind === 'branch' ? h('div', { style: { marginTop: '6px' } }, news ? h('span', {}, h('b', {}, `${pv.behind} new commit${pv.behind === 1 ? '' : 's'}`), ` on origin/${target} (${pv.files} file${pv.files === 1 ? '' : 's'} changed)`) : h('span', { class: 'muted' }, `Nothing new on origin/${target}. You can still re-run the install and cache steps.`)) : h('div', { style: { marginTop: '6px' } }, `Will check out ${pv.kind} `, h('b', {}, target), ` (${shortSha(pv.targetSha)}). The app will be on a fixed version until you deploy a branch again.`),
+        pv.commits.length ? h('ul', { class: 'note-list', style: { margin: '8px 0 0', color: 'var(--text)' } }, pv.commits.map((c) => h('li', {}, h('span', { class: 'mono' }, c.slice(0, c.indexOf(' '))), c.slice(c.indexOf(' '))))) : null);
+      const warns = [];
+      if (pv.fetchError) warns.push(`Could not reach the repository: ${pv.fetchError}. The list above may be out of date.`);
+      if (pv.ahead > 0 && pv.kind === 'branch') warns.push(`The server has ${pv.ahead} commit${pv.ahead === 1 ? '' : 's'} that are not on origin/${target}. A fast-forward is impossible, so the re-deploy will stop. Fix it on the server first.`);
+      body.replaceChildren(summary, ...warns.map((w) => h('div', { class: 'alert' }, w)),
+        h('div', { class: 'field', style: { margin: 0 } }, h('label', {}, 'Branch, tag or commit'), ref, h('div', { class: 'muted', style: { fontSize: '12px' } }, rollbackTo ? 'The commit this app was on before the re-deploy you are undoing.' : 'Leave empty to follow the current branch. Type another branch or a tag to switch to it; press Enter to check it.')),
+        h('div', {},
+          check('maintenance', 'Maintenance mode while it runs', 'Visitors see a “be right back” page for the duration. Switched off again at the end.', true),
+          check('composer', 'Install PHP packages (composer install)', pv.composerChanged ? 'composer.json / composer.lock changed in these commits.' : 'Not changed in these commits. Quick when nothing changed; untick to skip.', true),
+          check('npm', 'Build front-end assets (npm ci, npm run build)', pv.packageChanged || pv.frontendChanged ? 'Front-end files changed in these commits.' : 'Only if this app builds its assets on the server. Slow on small servers.', !rollbackTo && (pv.packageChanged || pv.frontendChanged)),
+          check('migrate', 'Run database migrations (migrate --force)', rollbackTo ? 'Migrations that already ran are NOT undone by a roll back.' : (pv.newMigrations ? `${pv.newMigrations} new migration file${pv.newMigrations === 1 ? '' : 's'} in these commits. Back up the database first if this is production.` : 'No new migration files in these commits.'), !rollbackTo && pv.newMigrations > 0),
+          pv.dirty ? check('discard', `Discard changes made on the server (${pv.dirty} file${pv.dirty === 1 ? '' : 's'})`, 'Tracked files were edited directly on the server. Without this the re-deploy stops and nothing is lost.', false) : null),
+        h('div', { class: 'muted', style: { fontSize: '12px' } }, `git, composer and npm run as “${data.info.git && data.info.git.owner ? data.info.git.owner : 'the SSH user'}” (the user who cloned the app); artisan runs as “${data.app.runUser || 'the SSH user'}”. Caches are rebuilt, queue workers restarted and PHP-FPM reloaded at the end.`));
+      go.disabled = pv.kind === 'branch' && pv.ahead > 0;
+    }
+    ref.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); inspectIt(); } });
+    ref.addEventListener('change', () => inspectIt());
+    go.onclick = act(go, async () => {
+      show('');
+      const opt = (k) => !!(checks[k] && checks[k].checked);
+      if (opt('migrate') && data.info.env.appEnv === 'production' && !(await confirmDialog('Run migrations on production?', 'This changes the live database and cannot be undone by a roll back. Make sure you have a backup.', 'Run them', true))) return;
+      try {
+        const r = await api('/api/laravel/redeploy', { method: 'POST', body: { id, ref: ref.value.trim(), maintenance: opt('maintenance'), composer: opt('composer'), npm: opt('npm'), migrate: opt('migrate'), discard: opt('discard'), rollback: !!rollbackTo } });
+        close();
+        logModal(rollbackTo ? `Rolling back ${data.app.name}` : `Re-deploying ${data.app.name}`, { url: `/api/jobs/log?id=${r.id}`, onDone: () => { load(true, true).catch(() => {}); } });
+      } catch (e) { show(e.message); }
+    });
+    const close = modal(rollbackTo ? 'Roll back' : 'Re-deploy', h('div', { style: { display: 'grid', gap: '12px' } }, err, body, h('div', { class: 'actions' }, h('button', { onclick: () => close() }, 'Cancel'), go)), { wide: true });
+    inspectIt();
+  }
+
+  function deployments() {
+    const list = (data.app.redeploys || []);
+    if (!list.length) return h('div', { class: 'card' }, h('div', { class: 'muted' }, 'No re-deploys from the panel yet. Press “Re-deploy” to pull the latest code, install packages, run migrations and refresh the caches in one step.'));
+    const badge = (r) => (r.status === 'ok' ? h('span', { class: 'badge ' + (r.health >= 500 || r.health === 0 ? 'warn' : 'ok') }, r.health >= 500 || r.health === 0 ? 'done, site error' : 'success') : r.status === 'running' ? deployBadge('running') : h('span', { class: 'badge bad' }, 'failed'));
+    return h('div', { class: 'card' }, dataTable({
+      columns: [
+        { key: 'at', label: 'When', phone: 'title', render: (r) => h('span', { title: new Date(r.at).toLocaleString() }, ago(r.at)) },
+        { key: 'user', label: 'By', phone: 'hide' },
+        { key: 'ref', label: 'Version', render: (r) => h('span', {}, h('span', { class: 'mono' }, r.rollback ? 'rollback → ' : '', /^[0-9a-f]{40}$/.test(r.ref) ? shortSha(r.ref) : r.ref), r.from && r.to && r.from !== r.to ? h('span', { class: 'muted mono' }, `  ${shortSha(r.from)} → ${shortSha(r.to)}`) : (r.to ? h('span', { class: 'muted mono' }, `  ${shortSha(r.to)}`) : null)) },
+        { key: 'status', label: 'Result', render: badge },
+        { key: 'migrate', label: 'Migrations', phone: 'hide', render: (r) => (r.migrate ? h('span', { class: 'badge' }, 'ran') : h('span', { class: 'muted' }, '–')) },
+      ],
+      rows: list, empty: '',
+      rowActions: (r) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+        h('button', { class: 'sm', cmd: 'panel: shows the saved output of that run', onclick: () => logModal(`Re-deploy ${ago(r.at)}`, { url: `/api/jobs/log?id=${r.id}` }) }, 'Log'),
+        r.status === 'ok' && r.from && r.to && r.from !== r.to ? h('button', { class: 'sm', cmd: `git checkout --detach ${shortSha(r.from)}   # then composer install, caches, reload`, onclick: () => rollbackDialog(r) }, `Roll back to ${shortSha(r.from)}`) : null),
+    }));
+  }
+  async function rollbackDialog(r) {
+    const ok = await confirmDialog('Roll back to the previous version?', `The code goes back to ${shortSha(r.from)} and packages are reinstalled for it. ${r.migrate ? 'That deploy ran database migrations: they are NOT undone, so the old code may not work with the new database. ' : ''}The app stays on that fixed commit until you re-deploy a branch.`, 'Continue', !!r.migrate);
+    if (ok) redeployDialog(r.from, r);
   }
 
   function commands() {

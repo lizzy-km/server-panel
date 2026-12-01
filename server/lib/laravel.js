@@ -13,6 +13,7 @@
 const crypto = require('crypto');
 const { httpError } = require('./auth');
 const { shq } = require('./host');
+const redeployLib = require('./redeploy');
 
 const NAME_RE = /^[a-z][a-z0-9-]{1,31}$/;
 const PATH_RE = /^\/[A-Za-z0-9._/-]{1,200}$/;
@@ -62,6 +63,7 @@ if [ -d "$P/.git" ]; then
   echo "gitCommit=$($G rev-parse HEAD 2>/dev/null)"
   echo "gitSubject=$($G log -1 --pretty=%s 2>/dev/null | head -c 200)"
   echo "gitDirty=$($G status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+  echo "gitOwner=$(stat -L -c %U "$P/.git" 2>/dev/null)"
 fi
 # non-secret settings only
 priv grep -E '^(APP_ENV|APP_DEBUG|APP_URL|DB_CONNECTION|QUEUE_CONNECTION|CACHE_STORE|CACHE_DRIVER|SESSION_DRIVER)=' "$P/.env" 2>/dev/null | sed 's/^/envkey_/' | head -20
@@ -73,7 +75,10 @@ echo "diskLogs=$(du -sk "$P/storage/logs" 2>/dev/null | cut -f1)"
 `;
 
 class LaravelManager {
-  constructor({ store, servers, config }) { Object.assign(this, { store, servers, config }); this.inspections = new Map(); }
+  constructor({ store, servers, config, runner }) { Object.assign(this, { store, servers, config, runner }); this.inspections = new Map();
+    // a re-deploy that was running when the panel stopped was cut off with it
+    for (const a of this.store.data.laravel || []) for (const r of a.redeploys || []) if (r.status === 'running') r.status = 'failed';
+  }
 
   get apps() { return this.store.data.laravel; }
 
@@ -108,7 +113,7 @@ class LaravelManager {
       path, isLaravel: o.artisan === '1', hasVendor: o.vendor === '1', hasEnv: o.env === '1', owner: o.owner || null, group: o.group || null, storageMode: o.storageMode || null,
       me: o.me, php: o.php || null, composer: o.composer === '1', node: o.node || null, laravel: o.laravel || null,
       maintenance: o.maintenance === '1', configCached: o.configCached === '1', logFile: o.logFile || null,
-      git: o.git === '1' ? { remote: o.gitRemote || null, branch: o.gitBranch || null, commit: o.gitCommit || null, subject: o.gitSubject || null, dirty: Number(o.gitDirty) || 0 } : null,
+      git: o.git === '1' ? { remote: o.gitRemote || null, branch: o.gitBranch || null, commit: o.gitCommit || null, subject: o.gitSubject || null, dirty: Number(o.gitDirty) || 0, owner: o.gitOwner && USER_RE.test(o.gitOwner) ? o.gitOwner : null } : null,
       env: { appEnv: o.envKeys.APP_ENV || null, debug: o.envKeys.APP_DEBUG || null, url: o.envKeys.APP_URL || null, db: o.envKeys.DB_CONNECTION || null, queue: o.envKeys.QUEUE_CONNECTION || null, cache: o.envKeys.CACHE_STORE || o.envKeys.CACHE_DRIVER || null, session: o.envKeys.SESSION_DRIVER || null },
       fpmUnit: o.fpmUnit || null, fpmUser: o.fpmUser || null,
       workers: (o.workers || '').split(',').filter(Boolean), scheduler: (o.scheduler || '').split(',').filter(Boolean), logsKb: Number(o.diskLogs) || 0,
@@ -173,6 +178,65 @@ class LaravelManager {
     const r = await host.runPriv('systemctl', [action, app.fpmUnit || 'php-fpm.service'], { timeout: 60000 });
     if (!r.ok) throw httpError(500, (r.stderr || r.stdout || 'systemctl failed').trim());
     return { ok: true, unit: app.fpmUnit };
+  }
+
+  // ------------------------------------------------------------------ re-deploy (pull + composer + migrate + caches, in place)
+
+  /** Who git/composer/npm run as, and the options every script needs. */
+  async redeployContext(app, { fresh = true } = {}) {
+    const host = this.hostFor(app);
+    const info = await this.detail(app, { fresh });
+    if (!info.git) throw httpError(400, 'This app folder is not a git checkout, so there is nothing to pull. Re-deploy needs the app to be cloned from a repository.');
+    const me = host.username || require('os').userInfo().username;
+    const gitUser = info.git.owner || app.runUser || me;
+    for (const u of [gitUser, app.runUser]) {
+      if (u && u !== me && !host.useSudo && me !== 'root') throw httpError(400, `Files here belong to "${u}"; the SSH user needs passwordless sudo to act as that user.`);
+    }
+    return { host, info, ctx: { path: app.path, useSudo: !!host.useSudo, gitUser, runUser: app.runUser || null, fpmUnit: app.fpmUnit } };
+  }
+
+  /** What would change: fetch from origin and compare. Reads only. */
+  async redeployPreview(app, ref) {
+    const { host, ctx } = await this.redeployContext(app);
+    const cleaned = redeployLib.cleanRef(ref);
+    const r = await host.run('bash', ['-s'], { stdin: redeployLib.previewScript({ ...ctx, ref: cleaned }), timeout: 90000 });
+    const p = redeployLib.parsePreview(r.stdout);
+    if (p.error) throw httpError(400, p.error);
+    return { ...p, savedBranch: app.branch || null };
+  }
+
+  /** Start a re-deploy as a live job. Returns { id }. One at a time per app. */
+  async redeploy(app, opts, user) {
+    if (!this.redeployBusy) this.redeployBusy = new Set();
+    if (this.redeployBusy.has(app.id)) throw httpError(409, 'A re-deploy of this app is already running');
+    let ref;
+    try { ref = redeployLib.cleanRef(opts.ref); } catch (e) { throw httpError(400, e.message); }
+    const { host, info, ctx } = await this.redeployContext(app);
+    const branch = info.git.branch && info.git.branch !== 'HEAD' ? info.git.branch : (app.branch || '');
+    if (!ref && !branch) throw httpError(400, 'The app is on a detached commit. Choose the branch to deploy.');
+    const sites = opts.healthHost && /^[A-Za-z0-9.-]{1,253}$/.test(opts.healthHost) ? opts.healthHost : '';
+    const env = info.env.appEnv;
+    const script = redeployLib.redeployScript({
+      ...ctx, ref, branch, maintenance: opts.maintenance !== false, composer: opts.composer !== false, npm: !!opts.npm, migrate: !!opts.migrate, discard: !!opts.discard,
+      noDev: !['local', 'testing', 'development'].includes(String(env || '').toLowerCase()), recache: !!info.configCached, healthHost: sites,
+    });
+    await host.connect();
+    const id = crypto.randomUUID();
+    const rec = { id, at: new Date().toISOString(), user, ref: ref || branch, status: 'running', from: null, to: null, kind: null, migrate: !!opts.migrate, npm: !!opts.npm, health: null, rollback: !!opts.rollback };
+    app.redeploys = [rec, ...(app.redeploys || [])].slice(0, 20);
+    this.store.save();
+    this.redeployBusy.add(app.id);
+    const done = (r) => {
+      this.redeployBusy.delete(app.id);
+      const m = (r && r.markers) || {};
+      rec.from = m.FROM || null; rec.to = m.TO || null; rec.kind = m.KIND || null; rec.health = m.HEALTH ? Number(m.HEALTH) : null;
+      rec.status = r && r.code === 0 && m.STATE === 'ok' ? 'ok' : 'failed';
+      if (rec.status === 'ok' && (m.KIND === 'branch')) app.branch = rec.ref;
+      this.inspections.delete(app.id);
+      this.store.save();
+    };
+    Promise.resolve().then(() => this.runner.run({ id, host, script, timeout: 40 * 60 * 1000 })).then(done, () => done({ code: 1, markers: {} }));
+    return { id, record: rec };
   }
 
   // ------------------------------------------------------------------ logs
