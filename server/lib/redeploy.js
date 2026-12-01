@@ -91,6 +91,7 @@ T=${shq(ref)}
 MAINT=${flag(c.maintenance)}; COMPOSER=${flag(c.composer)}; NODEBUILD=${flag(c.npm)}; MIGRATE=${flag(c.migrate)}; RECACHE=${flag(c.recache)}; DISCARD=${flag(c.discard)}; RESUME=${flag(c.resume)}; NODEV=${flag(c.noDev !== false)}
 FPM_UNIT=${shq(c.fpmUnit || 'php-fpm.service')}
 HEALTH_HOST=${shq(HOST_RE.test(c.healthHost || '') ? c.healthHost : '')}
+HEALTH_PATH=${shq(/^\/[a-z0-9._~/-]{1,100}$/.test(c.healthPath || '') ? c.healthPath + '/' : '/')}
 DOWN_BY_US=0; CODE_CHANGED=0; FROM=""
 ${RESOLVE}
 on_exit() {
@@ -181,7 +182,7 @@ if [ "$DOWN_BY_US" = 1 ]; then step "Maintenance mode off"; art up; DOWN_BY_US=0
 if [ -n "$HEALTH_HOST" ] && command -v curl >/dev/null 2>&1; then
   step "Checking the site ($HEALTH_HOST)"
   sleep 1
-  CODE=$(curl -s -o /dev/null -m 15 -w '%{http_code}' -H "Host: $HEALTH_HOST" http://127.0.0.1/ || true)
+  CODE=$(curl -s -o /dev/null -m 15 -w '%{http_code}' -H "Host: $HEALTH_HOST" "http://127.0.0.1$HEALTH_PATH" || true)
   echo "@@HEALTH $CODE"
   case "$CODE" in 000|5*) echo "!! The site answers with HTTP $CODE. Open the Logs tab to see why (a migration or a missing .env value is the usual cause)." ;; *) echo "The site answers with HTTP $CODE" ;; esac
 fi

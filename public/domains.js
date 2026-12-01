@@ -173,54 +173,98 @@ function laravelPicker(rootInput) {
 }
 
 // ---------------------------------------------------------------- add / configure form
-function siteForm(site, apps) {
-  const s = site || { aliases: [], upstream: { type: 'app' }, forceHttps: true, hsts: false, maxBodyMb: 10, customConfig: '' };
-  const u = s.upstream || { type: 'app' };
+/** "Where traffic goes": the type chooser and the fields of each type. Used for the domain itself and for each extra path. */
+function upstreamFields(u, apps, { noneOption = false, basePath = '' } = {}) {
+  const types = [...(u.type === 'external' ? [['external', 'Existing nginx setup (kept as it is)']] : []), ['app', 'An app deployed with the panel'], ['url', 'Any app running on a port (Node, Java, Docker, Python, …)'], ['php', 'A PHP / Laravel folder'], ['static', 'Static files'], ['redirect', 'Redirect to another address'], ...(noneOption ? [['none', 'Nothing (only the paths below answer)']] : [])];
   const f = {
-    domain: h('input', { value: s.domain || '', placeholder: 'app.example.com', disabled: !!site }),
-    aliases: h('input', { value: (s.aliases || []).join(', '), placeholder: 'www.example.com, other.example.com' }),
-    type: h('select', {}, [...(u.type === 'external' ? [['external', 'Existing nginx setup (kept as it is)']] : []), ['app', 'An app deployed with the panel'], ['url', 'Any app running on a port (Node, Java, Docker, Python, …)'], ['php', 'A PHP / Laravel folder'], ['static', 'Static files'], ['redirect', 'Redirect to another address']].map(([v, l]) => h('option', { value: v, selected: v === u.type }, l))),
+    type: h('select', {}, types.map(([v, l]) => h('option', { value: v, selected: v === u.type }, l))),
     appId: h('select', {}, apps.length ? apps.map((a) => h('option', { value: a.id, selected: a.id === u.appId }, `${a.name} (${a.mode === 'service' ? `port ${a.port}` : a.mode === 'static' ? 'static website' : 'PHP'})`)) : h('option', { value: '' }, 'No apps on this server')),
-    url: h('input', { value: u.url || 'http://127.0.0.1:3000' }),
-    root: h('input', { value: u.root || '/var/www/site' }),
+    url: h('input', { value: u.type === 'url' && u.url ? u.url : 'http://127.0.0.1:3000' }),
+    root: h('input', { value: u.type === 'static' && u.root ? u.root : '/var/www/site' }),
     phpRoot: h('input', { value: u.type === 'php' ? u.root : '/var/www/site' }),
     redirectUrl: h('input', { value: u.url && u.type === 'redirect' ? u.url : 'https://www.example.com' }),
     permanent: h('input', { type: 'checkbox', checked: u.permanent !== false }),
     spa: h('input', { type: 'checkbox', checked: !!u.spa }),
-    forceHttps: h('input', { type: 'checkbox', checked: s.forceHttps !== false }),
-    hsts: h('input', { type: 'checkbox', checked: !!s.hsts }),
-    maxBodyMb: h('input', { type: 'number', min: 1, max: 2048, value: s.maxBodyMb || 10 }),
-    customConfig: h('textarea', { rows: 6, spellcheck: false, value: s.customConfig || '', placeholder: '# extra nginx directives inside the server block, e.g.\nadd_header X-Frame-Options SAMEORIGIN always;\nlocation /static/ { expires 7d; }' }),
   };
   f._framework = u.framework;
   const field = (label, el, hint) => h('div', { class: 'field' }, h('label', {}, label), el, hint ? h('div', { class: 'muted', style: { fontSize: '12px' } }, hint) : null);
   const target = h('div', {});
   const sync = () => {
     const t = f.type.value;
-    target.replaceChildren(t === 'external' ? h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '10px' } }, `This site was added from an nginx file you wrote by hand (${u.kind || 'existing config'}${u.root ? `: ${u.root}` : u.target ? `: ${u.target}` : ''}). The panel keeps that file exactly as it is. Pick another option here only if you want the panel to generate the nginx configuration for this domain instead.`) : t === 'app' ? field('App', f.appId, 'The panel sets up the right nginx configuration for the app type (reverse proxy, static files or PHP-FPM) and follows it if the app changes.')
+    target.replaceChildren(t === 'external' ? h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '10px' } }, `This site was added from an nginx file you wrote by hand (${u.kind || 'existing config'}${u.root ? `: ${u.root}` : u.target ? `: ${u.target}` : ''}). The panel keeps that file exactly as it is. Pick another option here only if you want the panel to generate the nginx configuration for this domain instead.`)
+      : t === 'none' ? h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '10px' } }, 'Visitors who open the bare domain get a “404 Not Found”. Each path you add (like /laravel or /react) still serves its own app.')
+      : t === 'app' ? field('App', f.appId, 'The panel sets up the right nginx configuration for the app type (reverse proxy, static files or PHP-FPM) and follows it if the app changes.')
       : t === 'url' ? h('div', {}, field('Address of the app', f.url, 'For example http://127.0.0.1:8080. Works for anything that listens on a port: Node, Java, Python, Go, .NET, a Docker container…'), portPicker(f.url))
         : t === 'php' ? h('div', {}, field('Web folder of the PHP app', f.phpRoot, 'Type the app’s folder (for example /var/www/q-app) and press “Check folder”: the panel finds the right web folder (Laravel’s public/, WordPress, plain PHP) and the matching nginx settings.'), folderChecker(f, 'phpRoot'), laravelPicker(f.phpRoot))
           : t === 'redirect' ? h('div', {}, field('Send visitors to', f.redirectUrl, 'The path they asked for is kept, e.g. old.com/about → https://new.com/about'), h('label', { class: 'row' }, f.permanent, 'Permanent redirect (301). Untick for a temporary one (302).'))
-        : h('div', {}, field('Folder on the server', f.root, 'nginx must be able to read it. Press “Check folder” to find the built site inside an app folder.'), folderChecker(f, 'root'), h('label', { class: 'row' }, f.spa, 'Single-page app (serve index.html for unknown paths)')));
+        : h('div', {}, field('Folder on the server', f.root, 'nginx must be able to read it. Press “Check folder” to find the built site inside an app folder.'), folderChecker(f, 'root'), h('label', { class: 'row' }, f.spa, 'Single-page app (serve index.html for unknown paths)'),
+          basePath ? h('div', { class: 'muted', style: { fontSize: '12px', margin: '6px 0' } }, 'Build the site for the path you chose (Vite: base: \'/your-path/\'; Create React App: "homepage": "/your-path"), or its scripts and styles are requested from / and not found.') : null));
   };
   f.type.addEventListener('change', sync); sync();
+  const read = () => {
+    const t = f.type.value;
+    return t === 'external' ? undefined : t === 'none' ? { type: 'none' } : t === 'app' ? { type: 'app', appId: f.appId.value } : t === 'url' ? { type: 'url', url: f.url.value.trim() } : t === 'php' ? { type: 'php', root: f.phpRoot.value.trim(), framework: f._framework || 'php' } : t === 'redirect' ? { type: 'redirect', url: f.redirectUrl.value.trim(), permanent: f.permanent.checked } : { type: 'static', root: f.root.value.trim(), spa: f.spa.checked };
+  };
+  return { f, target, read, field };
+}
+
+function siteForm(site, apps) {
+  const s = site || { aliases: [], upstream: { type: 'app' }, forceHttps: true, hsts: false, maxBodyMb: 10, customConfig: '' };
+  const u = s.upstream || { type: 'app' };
+  const up = upstreamFields(u, apps, { noneOption: !!(site && (site.routes || []).length) });
+  const f = {
+    ...up.f,
+    domain: h('input', { value: s.domain || '', placeholder: 'app.example.com', disabled: !!site }),
+    aliases: h('input', { value: (s.aliases || []).join(', '), placeholder: 'www.example.com, other.example.com' }),
+    forceHttps: h('input', { type: 'checkbox', checked: s.forceHttps !== false }),
+    hsts: h('input', { type: 'checkbox', checked: !!s.hsts }),
+    maxBodyMb: h('input', { type: 'number', min: 1, max: 2048, value: s.maxBodyMb || 10 }),
+    customConfig: h('textarea', { rows: 6, spellcheck: false, value: s.customConfig || '', placeholder: '# extra nginx directives inside the server block, e.g.\nadd_header X-Frame-Options SAMEORIGIN always;\nlocation /static/ { expires 7d; }' }),
+  };
+  const field = up.field;
   const el = h('div', {},
     field('Domain', f.domain, site ? 'The primary domain cannot be changed. Add a new domain instead.' : 'Must already (or soon) point at this server — you can check DNS afterwards.'),
     field('Alias domains (optional)', f.aliases, 'Comma separated, e.g. www.example.com. They are included in the certificate.'),
-    field('Send traffic to', f.type), target,
+    field(site && (site.routes || []).length ? 'What answers at the bare domain (/)' : 'Send traffic to', f.type), up.target,
     h('div', { class: 'grid2' }, field('Max upload size (MB)', f.maxBodyMb), h('div', {}, h('label', { class: 'row', style: { margin: '24px 0 6px' } }, f.forceHttps, 'Redirect HTTP → HTTPS once a certificate exists'), h('label', { class: 'row' }, f.hsts, 'Send HSTS header (browsers will insist on HTTPS)'))),
     h('details', { class: 'adv', open: !!s.customConfig }, h('summary', {}, 'Custom nginx directives (advanced)'), f.customConfig,
       h('div', { class: 'muted', style: { fontSize: '12px' } }, 'Validated with nginx -t before anything is applied; a bad config is rejected and the old one restored.')));
   const read = () => {
-    const t = f.type.value;
     const body = {
       aliases: f.aliases.value, forceHttps: f.forceHttps.checked, hsts: f.hsts.checked, maxBodyMb: Number(f.maxBodyMb.value), customConfig: f.customConfig.value,
-      upstream: t === 'external' ? undefined : t === 'app' ? { type: 'app', appId: f.appId.value } : t === 'url' ? { type: 'url', url: f.url.value.trim() } : t === 'php' ? { type: 'php', root: f.phpRoot.value.trim(), framework: f._framework || 'php' } : t === 'redirect' ? { type: 'redirect', url: f.redirectUrl.value.trim(), permanent: f.permanent.checked } : { type: 'static', root: f.root.value.trim(), spa: f.spa.checked },
+      upstream: up.read(),
     };
     if (!site) body.domain = f.domain.value.trim();
     return body;
   };
   return { el, read };
+}
+
+/** Add or change one extra path of a domain (example.com/laravel → an app). Saves the whole list of paths. */
+function routeDialog(site, route, apps, done) {
+  const edit = !!route;
+  const r = route || { path: '', upstream: { type: 'url' }, strip: true };
+  const path = h('input', { value: r.path, placeholder: '/laravel', autocomplete: 'off', spellcheck: false });
+  const strip = h('input', { type: 'checkbox', checked: r.strip !== false });
+  const err = h('div', { class: 'alert crit hidden', role: 'alert', style: { whiteSpace: 'pre-wrap' } });
+  const up = upstreamFields(r.upstream, apps, { basePath: 'x' });
+  const stripBox = h('div', { class: 'field' }, h('label', { class: 'row', style: { alignItems: 'flex-start', gap: '8px' } }, strip, h('span', {}, h('b', {}, 'Remove the path before the app sees it'), h('div', { class: 'muted', style: { fontSize: '12px' } }, 'On: example.com/next/about reaches the app as /about (most apps). Off: the app receives /next/about, for apps built for that base path (Next.js basePath, Spring context-path, …).'))));
+  const syncStrip = () => stripBox.classList.toggle('hidden', !['url', 'app'].includes(up.f.type.value));
+  up.f.type.addEventListener('change', syncStrip); syncStrip();
+  const go = h('button', { class: 'primary', cmd: 'tee /etc/nginx/conf.d/panel-<domain>.conf   # one location block per path\nnginx -t   # rolled back if it fails\nsystemctl reload nginx' }, edit ? 'Save path' : 'Add path');
+  go.onclick = act(go, async () => {
+    err.classList.add('hidden');
+    const entry = { path: path.value.trim(), upstream: up.read(), strip: strip.checked };
+    const list = (site.routes || []).map((x) => ({ path: x.path, upstream: x.upstream, strip: x.strip !== false }));
+    const i = edit ? list.findIndex((x) => x.path === route.path) : -1;
+    if (i >= 0) list[i] = entry; else list.push(entry);
+    try { const res = await api('/api/sites', { method: 'PUT', body: { id: site.id, routes: list } }); close(); showWarnings(res.warnings); toast(`${entry.path} saved and nginx reloaded`); done(); }
+    catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+  });
+  const close = modal(edit ? `Change ${route.path}` : `Add a path to ${site.domain}`, h('div', {}, err,
+    up.field('Path', path, `Visitors open ${site.domain}${path.value || '/laravel'}. Letters, digits and - _ . ~ ; up to 4 levels (for example /laravel or /admin/panel).`),
+    up.field('This path serves', up.f.type), up.target, stripBox,
+    h('div', { class: 'actions' }, h('button', { onclick: () => close() }, 'Cancel'), go)), { wide: true });
 }
 
 // ---------------------------------------------------------------- list page
@@ -288,6 +332,7 @@ function pageDomainDetail(id) {
   function drawTabs() {
     content.replaceChildren(tabs([
       { id: 'overview', label: 'Overview & checks', render: overview },
+      { id: 'paths', label: `Paths${(data.site.routes || []).length ? ` (${data.site.routes.length})` : ''}`, render: paths },
       { id: 'config', label: 'Configuration', render: configuration },
       ...(isAdminUser() ? [{ id: 'logs', label: 'Logs', render: logs }] : []),
     ], tabId, (p) => { tabId = p; }));
@@ -422,6 +467,42 @@ function pageDomainDetail(id) {
   }
 
   // ---- configuration
+  // ---- several apps on one domain, each under its own path
+  function paths() {
+    const { site } = data; const admin = isAdminUser();
+    const base = `${site.tls ? 'https' : 'http'}://${site.domain}`;
+    const what = (u) => ({
+      app: () => `app: ${(apps.find((a) => a.id === u.appId) || {}).name || '(deleted app)'}`, url: () => u.url, php: () => `PHP folder ${u.root}`,
+      static: () => `static files ${u.root}${u.spa ? ' (single-page app)' : ''}`, redirect: () => `redirect to ${u.url}`, none: () => 'nothing: answers 404', external: () => 'existing nginx file',
+    }[u.type] || (() => u.type))();
+    const routes = site.routes || [];
+    const rows = [{ path: '/', serves: site.upstream.type === 'none' ? 'nothing: answers 404' : what(site.upstream), how: '', root: true }, ...routes.map((r) => ({ path: r.path, serves: what(r.upstream), how: ['app', 'url'].includes(r.upstream.type) ? (r.strip !== false ? 'path removed' : 'path kept') : '', route: r }))];
+    const remove = async (r) => {
+      if (!(await confirmDialog(`Remove ${r.path}?`, `${site.domain}${r.path} stops serving that app (visitors get the root of the domain instead). The app itself is not touched.`, 'Remove'))) return;
+      try { const res = await api('/api/sites', { method: 'PUT', body: { id, routes: routes.filter((x) => x.path !== r.path).map((x) => ({ path: x.path, upstream: x.upstream, strip: x.strip !== false })) } }); showWarnings(res.warnings); toast(`${r.path} removed`); await load(); } catch (e) { fail(e); }
+    };
+    return h('div', {},
+      site.manual ? h('div', { class: 'alert warn', style: { marginBottom: '12px' } }, 'This domain uses an nginx file written by hand. Switch it to a generated configuration (Configuration tab → choose where traffic goes) before adding paths.') : null,
+      h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', { style: { margin: 0 } }, 'Apps on this domain'), admin && !site.manual ? h('button', { class: 'primary', cmd: 'panel: opens the form. Nothing is written until you press Add path inside it.', onclick: () => routeDialog(site, null, apps, () => load()) }, 'Add a path') : null),
+        h('p', { class: 'muted', style: { fontSize: '12.5px' } }, `Serve several apps from ${site.domain}: for example ${site.domain}/laravel, ${site.domain}/react and ${site.domain}/next. One certificate covers them all.`),
+        dataTable({
+          columns: [
+            { key: 'path', label: 'Path', phone: 'title', render: (r) => h('a', { href: `${base}${r.path === '/' ? '' : r.path + '/'}`, target: '_blank', rel: 'noopener noreferrer', class: 'mono' }, `${site.domain}${r.path === '/' ? '' : r.path}`) },
+            { key: 'serves', label: 'Serves', wrap: true },
+            { key: 'how', label: '', phone: 'hide', render: (r) => (r.how ? h('span', { class: 'badge', title: 'Whether the app sees /about or /next/about' }, r.how) : '') },
+          ],
+          rows, empty: '',
+          rowActions: admin && !site.manual ? (r) => (r.root ? h('button', { class: 'sm', cmd: 'panel: opens the Configuration tab, where the root of the domain is chosen', onclick: () => { tabId = 'config'; drawTabs(); } }, 'Change…')
+            : h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } }, h('button', { class: 'sm', onclick: () => routeDialog(site, r.route, apps, () => load()) }, 'Edit'), h('button', { class: 'sm danger', onclick: () => remove(r.route) }, 'Remove'))) : undefined,
+        }),
+        !routes.length ? h('div', { class: 'muted', style: { marginTop: '10px', fontSize: '12.5px' } }, 'No extra paths yet: the whole domain serves one app. Add a path to put a second app next to it.') : null),
+      h('div', { class: 'card', style: { marginTop: '14px' } }, h('h2', {}, 'Good to know'), h('ul', { class: 'note-list', style: { color: 'var(--text)' } },
+        h('li', {}, h('b', {}, 'Apps on a port'), ' (Node, Next.js, Docker): by default the path is removed before the app sees it, so /next/about reaches the app as /about. For apps built for that base path (Next.js basePath), keep the path instead.'),
+        h('li', {}, h('b', {}, 'Static / React'), ': build the site for its path (Vite base: \'/react/\', Create React App homepage), otherwise its scripts and styles are requested from / and not found.'),
+        h('li', {}, h('b', {}, 'Laravel / PHP'), ': point at the app’s public folder. Laravel works out its base URL by itself, so links and assets get the path.'),
+        h('li', {}, 'Cookies and sessions are shared by every path of the domain. Give each app its own cookie name (Laravel: SESSION_COOKIE) if they would clash.'))));
+  }
+
   function configuration() {
     const { site, status } = data;
     const admin = isAdminUser();

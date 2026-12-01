@@ -727,7 +727,15 @@ function createApp(overrides = {}) {
 
   // --- Laravel (PHP) apps: adopt existing installs, artisan, logs, .env ---
   const lvOf = (ctx, id) => { const a = laravel.find(id); if (a.serverId !== ctx.srv.id) throw httpError(404, 'Unknown Laravel app on this server'); return a; };
-  const lvSites = (ctx, app) => domains.sites.filter((x) => x.serverId === ctx.srv.id && x.rawConfig && (summarizeFile(x.rawConfig).root || '').replace(/\/+$/, '') === `${app.path}/public`).map((x) => ({ id: x.id, domain: x.domain, https: !!x.tls }));
+  const lvSites = (ctx, app) => {
+    const pub = `${app.path}/public`; const isPub = (r) => String(r || '').replace(/\/+$/, '') === pub;
+    const out = [];
+    for (const x of domains.sites.filter((y) => y.serverId === ctx.srv.id)) {
+      const viaRoute = (x.routes || []).find((r) => r.upstream.type === 'php' && isPub(r.upstream.root));
+      if ((x.rawConfig && isPub(summarizeFile(x.rawConfig).root)) || (!x.rawConfig && x.upstream.type === 'php' && isPub(x.upstream.root)) || viaRoute) out.push({ id: x.id, domain: x.domain, https: !!x.tls, path: viaRoute ? viaRoute.path : '' });
+    }
+    return out;
+  };
   scoped('GET', '/api/laravel', 'user', async (ctx) => ({ apps: laravel.list(ctx.srv.id).map((a) => ({ ...a, sites: lvSites(ctx, a) })) }));
   scoped('POST', '/api/laravel/inspect', 'admin', async (ctx) => ({ info: await laravel.inspect(ctx.srv.host, String((await readJson(ctx.req)).path || '')) }));
   scoped('POST', '/api/laravel', 'admin', async (ctx) => {
@@ -759,7 +767,7 @@ function createApp(overrides = {}) {
     const b = await readJson(ctx.req);
     const app = lvOf(ctx, b.id);
     const sites = lvSites(ctx, app);
-    const r = await laravel.redeploy(app, { ...b, healthHost: (sites[0] && sites[0].domain) || '' }, ctx.user.username);
+    const r = await laravel.redeploy(app, { ...b, healthHost: (sites[0] && sites[0].domain) || '', healthPath: (sites[0] && sites[0].path) || '' }, ctx.user.username);
     note(ctx, b.rollback ? 'laravel_rollback' : 'laravel_redeploy', `${app.name} -> ${r.record.ref}${b.migrate ? ' +migrate' : ''}${b.npm ? ' +npm' : ''}${b.discard ? ' (discarding server changes)' : ''}`);
     return { id: r.id };
   });

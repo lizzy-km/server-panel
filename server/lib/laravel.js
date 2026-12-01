@@ -214,12 +214,13 @@ class LaravelManager {
     const { host, info, ctx } = await this.redeployContext(app);
     const branch = info.git.branch && info.git.branch !== 'HEAD' ? info.git.branch : (app.branch || '');
     if (!ref && !branch) throw httpError(400, 'The app is on a detached commit. Choose the branch to deploy.');
+    const healthPath = /^\/[a-z0-9._~\/-]{1,100}$/.test(opts.healthPath || '') ? opts.healthPath : '';
     const sites = opts.healthHost && /^[A-Za-z0-9.-]{1,253}$/.test(opts.healthHost) ? opts.healthHost : '';
     const env = info.env.appEnv;
     const script = redeployLib.redeployScript({
       ...ctx, ref, branch, maintenance: opts.maintenance !== false, composer: opts.composer !== false, npm: !!opts.npm, migrate: !!opts.migrate, discard: !!opts.discard,
       resume: !!info.maintenance && !!app.redeploys && app.redeploys[0] && app.redeploys[0].status === 'failed',
-      noDev: !['local', 'testing', 'development'].includes(String(env || '').toLowerCase()), recache: !!info.configCached, healthHost: sites,
+      noDev: !['local', 'testing', 'development'].includes(String(env || '').toLowerCase()), recache: !!info.configCached, healthHost: sites, healthPath,
     });
     await host.connect();
     const id = crypto.randomUUID();
