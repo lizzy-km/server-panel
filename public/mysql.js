@@ -26,6 +26,7 @@ function pageMysql() {
 
 // ------------------------------------------------------------------ connections
 
+const mysqlTests = {}; // connection id -> { ok, text }: the last Test, kept until the page is reloaded
 function pageMysqlConnections() {
   const root = h('div', {});
   const box = h('div', {});
@@ -39,9 +40,10 @@ function pageMysqlConnections() {
       title: h('a', { href: `#/mysql/${x.id}` }, x.name),
       badge: x.via ? h('span', { class: 'badge ok', title: 'The database is reached through the SSH connection to this server' }, `SSH: ${(servers.find((v) => v.id === x.via) || { name: '?' }).name}`) : h('span', { class: 'badge', title: 'The panel connects to the database directly' }, 'direct'),
       sub: h('span', { class: 'mono' }, `${x.user}@${x.host}:${x.port}`),
-      meta: [x.database ? ['Database', x.database] : null, x.tls ? ['TLS', 'on'] : null],
+      meta: [x.database ? ['Database', x.database] : null, x.tls ? ['TLS', 'on'] : null, mysqlTests[x.id] ? ['Last test', h('span', {}, h('span', { class: 'badge ' + (mysqlTests[x.id].ok ? 'ok' : 'bad'), style: { marginRight: '6px' } }, mysqlTests[x.id].ok ? '✓' : '✗'), mysqlTests[x.id].text)] : null],
       actions: [
         h('button', { class: 'sm primary', cmd: 'sql: SELECT VERSION(), CURRENT_USER()   -- connects and shows the databases', onclick: () => { location.hash = `#/mysql/${x.id}`; } }, 'Open'),
+        (() => { const t = h('button', { class: 'sm', cmd: 'sql: SELECT VERSION(), CURRENT_USER()   -- connects with the saved password, shows the result and disconnects' }, 'Test'); t.onclick = act(t, async () => { try { const r = await post('/api/mysql/test', { id: x.id, name: '(test)', host: x.host, port: x.port, user: x.user, database: x.database, via: x.via, tls: x.tls }); mysqlTests[x.id] = { ok: true, text: `${r.version} · ${r.ms} ms` }; } catch (e) { mysqlTests[x.id] = { ok: false, text: e.message }; } load(); }); return t; })(),
         h('button', { class: 'sm', cmd: 'panel: edit the saved connection details', onclick: () => connectionDialog(x, load, servers) }, 'Edit'),
         actionMenu([{ label: 'Remove connection…', cls: 'danger', cmd: 'panel: forgets this connection and its stored password. Nothing changes in the database.', onclick: async () => {
           if (await confirmDialog('Remove this connection?', `${x.name} is forgotten (its password is deleted from the panel). The database itself is not touched.`, 'Remove')) try { await myApi(`/api/mysql/connections?id=${x.id}`, { method: 'DELETE' }); load(); } catch (e) { fail(e); }
@@ -123,8 +125,11 @@ function pageMysqlWorkspace(id) {
 // ---- databases + tables
 async function tabDatabases(content, id) {
   const { databases } = await myApi(`/api/mysql/databases?id=${id}`);
-  const tree = h('div', { class: 'card dbtree' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('strong', {}, 'Databases'), h('button', { class: 'sm primary', cmd: 'panel: opens the form to create a database', onclick: () => newDatabaseDialog(id, () => draw2()) }, 'New')),
-    ...databases.map((d) => h('button', { class: `sm${MY.db === d.name ? ' primary' : ''}`, title: `${d.tables} tables, ${fmtB(d.bytes)}`, cmd: `sql: SELECT table_name, engine, table_rows ... FROM information_schema.tables WHERE table_schema = '${d.name}'`, onclick: () => { MY.db = d.name; MY.table = null; draw2(); } }, d.name, h('span', { class: 'muted', style: { float: 'right' } }, d.tables))));
+  const sysNames = new Set(['information_schema', 'mysql', 'performance_schema', 'sys']);
+  databases.sort((a, b) => (sysNames.has(a.name) ? 1 : 0) - (sysNames.has(b.name) ? 1 : 0) || a.name.localeCompare(b.name));
+  const treeQ = h('input', { placeholder: 'Filter…', 'aria-label': 'Filter databases', class: databases.length > 10 ? '' : 'hidden', style: { width: '100%', margin: '8px 0' }, oninput: () => { const n = treeQ.value.trim().toLowerCase(); for (const b of tree.querySelectorAll('button[data-db]')) b.classList.toggle('hidden', !!n && !b.dataset.db.toLowerCase().includes(n)); } });
+  const tree = h('div', { class: 'card dbtree' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('strong', {}, 'Databases'), h('button', { class: 'sm primary', cmd: 'panel: opens the form to create a database', onclick: () => newDatabaseDialog(id, () => draw2()) }, 'New')), treeQ,
+    ...databases.map((d) => h('button', { 'data-db': d.name, class: `sm${MY.db === d.name ? ' primary' : ''}${sysNames.has(d.name) && MY.db !== d.name ? ' sysdb' : ''}`, title: `${d.tables} tables, ${fmtB(d.bytes)}`, cmd: `sql: SELECT table_name, engine, table_rows ... FROM information_schema.tables WHERE table_schema = '${d.name}'`, onclick: () => { MY.db = d.name; MY.table = null; draw2(); } }, d.name, h('span', { class: 'muted', style: { float: 'right' } }, d.tables))));
   const main = h('div', {});
   content.replaceChildren(h('div', { class: 'dbsplit' }, tree, main));
   async function draw2() { await tabDatabases(content, id).catch(fail); }
@@ -137,7 +142,7 @@ async function tabDatabases(content, id) {
   const drop = h('button', { class: 'sm danger', disabled: dbInfo.system, cmd: `sql: DROP DATABASE ${ident(MY.db)}`, onclick: async () => { if (await typedConfirm('Drop database', `Permanently deletes ${MY.db} and everything in it. Export it first if you may need it.`, MY.db, 'Drop database')) try { await myApi(`/api/mysql/databases?${qs({ id, name: MY.db, confirm: MY.db })}`, { method: 'DELETE' }); toast('Database dropped'); MY.db = null; draw2(); } catch (e) { fail(e); } } }, 'Drop');
   main.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `${MY.db} `, h('span', { class: 'muted', style: { fontSize: '13px' } }, `${tables.length} tables · ${dbInfo.collation}`)), h('span', { class: 'row' }, export_, import_, drop)),
     tables.length ? dataTable({
-      columns: [{ key: 'name', label: 'Table', render: (t) => h('a', { href: '#', onclick: (e) => { e.preventDefault(); MY.table = t.name; MY.tableTab = 'browse'; draw2(); } }, t.name, t.view ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, 'view') : null) }, { key: 'engine', label: 'Engine' }, { key: 'rows', label: 'Rows', num: true, render: (t) => (t.rows === null ? '–' : `~${t.rows}`) }, { key: 'bytes', label: 'Size', num: true, render: (t) => fmtB(t.bytes) }, { key: 'collation', label: 'Collation' }],
+      columns: [{ key: 'name', label: 'Table', phone: 'title', render: (t) => h('a', { href: '#', onclick: (e) => { e.preventDefault(); MY.table = t.name; MY.tableTab = 'browse'; draw2(); } }, t.name, t.view ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, 'view') : null) }, { key: 'engine', label: 'Engine', phone: 'hide' }, { key: 'rows', label: 'Rows', num: true, render: (t) => (t.rows === null ? '–' : `~${t.rows}`) }, { key: 'bytes', label: 'Size', num: true, render: (t) => fmtB(t.bytes) }, { key: 'collation', label: 'Collation', phone: 'hide' }],
       rows: tables, empty: '',
       rowActions: (t) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
         h('button', { class: 'sm', cmd: `sql: SELECT * FROM ${ident(MY.db)}.${ident(t.name)} LIMIT 50`, onclick: () => { MY.table = t.name; MY.tableTab = 'browse'; draw2(); } }, 'Browse'),
@@ -301,7 +306,7 @@ async function tabUsers(content, id) {
   const [{ users }, { databases }] = await Promise.all([myApi(`/api/mysql/users?id=${id}`), myApi(`/api/mysql/databases?id=${id}`)]);
   const redraw = () => tabUsers(content, id).catch(fail);
   content.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `Users (${users.length})`), h('button', { class: 'primary', cmd: "sql: CREATE USER '<user>'@'<host>' IDENTIFIED BY '<password>'", onclick: () => userDialog(id, databases, redraw) }, 'New user')),
-    dataTable({ columns: [{ key: 'user', label: 'User', render: (u) => h('span', {}, u.user, u.system ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, 'system') : null) }, { key: 'host', label: 'From' }, { key: 'plugin', label: 'Login method' }], rows: users, empty: '',
+    dataTable({ columns: [{ key: 'user', label: 'User', phone: 'title', render: (u) => h('span', {}, u.user, u.system ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, 'system') : null) }, { key: 'host', label: 'From' }, { key: 'plugin', label: 'Login method', phone: 'hide' }], rows: users, empty: '',
       rowActions: (u) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
         h('button', { class: 'sm', cmd: `sql: SHOW GRANTS FOR '${u.user}'@'${u.host}'`, onclick: () => grantsDialog(id, u, databases, redraw) }, 'Privileges'),
         h('button', { class: 'sm', cmd: `sql: ALTER USER '${u.user}'@'${u.host}' IDENTIFIED BY '<new password>'`, onclick: async () => { const pw = await promptDialog(`New password for ${u.user}@${u.host}`, 'Password', '', { type: 'password' }); if (pw) try { await post('/api/mysql/users/password', { id, user: u.user, host: u.host, password: pw }); toast('Password changed'); } catch (e) { fail(e); } } }, 'New password'),

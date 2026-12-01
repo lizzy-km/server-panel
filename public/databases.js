@@ -26,7 +26,7 @@ function pageDatabases() {
     if (!e.running) return body.append(h('div', { class: 'card' }, h('h2', {}, `${e.label} is installed but not running`),
       h('p', { class: 'muted' }, 'Start it from the Services page (mariadb or postgresql), then come back here.'), h('button', { onclick: () => { location.hash = '#/services'; } }, 'Open Services')));
     const box = h('div', {});
-    body.append(h('p', { class: 'muted' }, `${e.label} ${e.version}`), box);
+    body.append(box);
     await loadOverview(box, e);
   }
 
@@ -45,16 +45,25 @@ function pageDatabases() {
     const ov = await api(`/api/db/overview?engine=${engine}`);
     const reload = () => { status = null; paint().catch(fail); };
     const create = h('button', { class: 'primary', cmd: 'panel: opens the form. Nothing runs until you press Create.', onclick: () => createDialog(engine, reload) }, 'New database');
-    const imp = null;
+    const total = ov.databases.reduce((n, d) => n + (Number(d.sizeMb) || 0), 0);
+    const userDbs = new Set(ov.users.flatMap((u) => u.databases || []));
+    const mine = ov.databases.filter((d) => !d.system);
+    const sizeText = (mb) => fmt.bytes((Number(mb) || 0) * 1048576);
+    const strip = h('div', { class: 'strip' }, h('span', { class: 'label' }, `${e.label} ${e.version}`), h('span', { class: 'muted' }, `${mine.length} database${mine.length === 1 ? '' : 's'} · ${ov.users.filter((u) => !u.system).length} user${ov.users.filter((u) => !u.system).length === 1 ? '' : 's'} · ${sizeText(total)} in total`));
+    const dbSort = { key: 'sizeMb', dir: 'desc', onSort(k) { dbSort.dir = dbSort.key === k && dbSort.dir === 'asc' ? 'desc' : 'asc'; dbSort.key = k; drawDbs(); } };
+    const dbQ = h('input', { class: 'grow', placeholder: 'Filter databases…', 'aria-label': 'Filter databases', oninput: () => drawDbs() });
+    const dbHost = h('div', {});
+    const drawDbs = () => dbHost.replaceChildren(dbTable());
     const dbCard = (
-      h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `Databases (${ov.databases.length})`), create),
-        dataTable({
+      h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `Databases (${ov.databases.length})`), create), ov.databases.length > 6 ? h('div', { class: 'toolbar' }, dbQ) : null, dbHost));
+    const dbTable = () => (
+        dataTable({ sort: dbSort, filterText: dbQ.value,
           columns: [
-            { key: 'name', label: 'Name', render: (x) => h('span', {}, x.name, x.system ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, 'system') : null) },
-            { key: 'sizeMb', label: 'Size', render: (x) => `${x.sizeMb} MB` },
-            { key: 'tables', label: engine === 'mysql' ? 'Tables' : 'Owner', render: (x) => (engine === 'mysql' ? String(x.tables) : x.owner || '') },
+            { key: 'name', label: 'Name', phone: 'title', render: (x) => h('span', {}, x.name, x.system ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, 'system') : (userDbs.has(x.name) ? null : h('span', { class: 'badge warn', style: { marginLeft: '6px' }, title: 'No user can use this database yet. Open the Users tab and give one access.' }, 'no user'))) },
+            { key: 'sizeMb', label: 'Size', render: (x) => sizeText(x.sizeMb) },
+            { key: 'tables', label: engine === 'mysql' ? 'Tables' : 'Owner', phone: 'hide', render: (x) => (engine === 'mysql' ? String(x.tables) : x.owner || '') },
           ],
-          rows: ov.databases, empty: 'No databases yet.',
+          rows: ov.databases, empty: ov.databases.length ? 'No database matches' : h('div', {}, h('p', {}, 'No databases yet.'), h('button', { class: 'primary', onclick: () => createDialog(engine, reload) }, 'Create the first database')),
           rowActions: (x) => (x.system ? null : h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
             h('button', { class: 'sm', cmd: `${dumpTip(engine, x.name)}\ngzip -t <that file>   # checks it is readable`, onclick: () => exportDialog(engine, x.name) }, 'Export'),
             h('button', { class: 'sm', cmd: 'panel: opens the form that writes DB_HOST, DB_DATABASE, DB_USERNAME, DB_PASSWORD into an app’s .env', onclick: () => useInAppDialog(engine, x.name, ov.users) }, 'Use in app'),
@@ -62,13 +71,13 @@ function pageDatabases() {
               { label: 'Import…', cmd: 'panel: opens the import form (the current contents are exported first)', onclick: () => importDialog(engine, x.name, reload) },
               { label: 'Drop database…', cls: 'danger', cmd: engine === 'mysql' ? sqlCmd(engine, `DROP DATABASE \`${x.name}\`;`) : sqlCmd(engine, `DROP DATABASE "${x.name}" WITH (FORCE);`), onclick: () => dropDb(engine, x.name, reload) },
             ]))),
-        })));
+        }));
     const userCard = (
       h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `Users (${ov.users.length})`), h('button', { cmd: 'panel: opens the form. Nothing runs until you press Create user.', onclick: () => userDialog(engine, ov, reload) }, 'New user')),
         dataTable({
           columns: [
-            { key: 'name', label: 'User', render: (x) => h('span', {}, x.name, x.system ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, 'system') : null) },
-            { key: 'host', label: 'From' },
+            { key: 'name', label: 'User', phone: 'title', render: (x) => h('span', {}, x.name, x.system ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, 'system') : (x.databases.length ? null : h('span', { class: 'badge warn', style: { marginLeft: '6px' }, title: 'This user cannot use any database. Press Access to give it one.' }, 'no database'))) },
+            { key: 'host', label: 'From', phone: 'hide' },
             { key: 'databases', label: 'Can use', sortable: false, render: (x) => (x.databases.length ? x.databases.join(', ') : h('span', { class: 'muted' }, 'nothing')) },
           ],
           rows: ov.users, empty: 'No users.',
@@ -79,7 +88,8 @@ function pageDatabases() {
               { label: 'Delete user…', cls: 'danger', cmd: engine === 'mysql' ? sqlCmd(engine, `DROP USER '${x.name}'@'localhost';`) : sqlCmd(engine, `DROP OWNED BY "${x.name}"; DROP ROLE "${x.name}";`), onclick: () => dropUser(engine, x.name, reload) },
             ]))),
         })));
-    box.replaceChildren(tabs([
+    drawDbs();
+    box.replaceChildren(strip, tabs([
       { id: 'dbs', label: `Databases (${ov.databases.length})`, render: () => dbCard },
       { id: 'users', label: `Users (${ov.users.length})`, render: () => userCard },
     ], subTab, (id) => { subTab = id; try { sessionStorage.setItem('db.sub', id); } catch { /* ignore */ } }), exportsNote(imp));

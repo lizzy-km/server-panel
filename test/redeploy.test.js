@@ -53,12 +53,24 @@ test('redeploy: server edits to tracked files stop the run before anything chang
   fs.writeFileSync(path.join(fx.app, 'a.txt'), 'edited on the server\n');
   const r = run(fx);
   assert.notEqual(r.code, 0);
-  assert.match(r.out, /Files changed on the server/); assert.match(r.out, /a\.txt/);
+  assert.match(r.out, /Files with different content on the server/); assert.match(r.out, /a\.txt/);
   assert.equal(fs.readFileSync(path.join(fx.app, 'a.txt'), 'utf8'), 'edited on the server\n', 'untouched');
   assert.ok(!/artisan down/.test(fx.calls()), 'never reached maintenance mode');
   const d = run(fx, { discard: true });
   assert.equal(d.code, 0, d.out);
   assert.equal(fs.readFileSync(path.join(fx.app, 'a.txt'), 'utf8').trim().split('\n').pop(), 'second');
+});
+
+test('redeploy: permission-only changes (chmod) are not edits and do not block; line-ending-only edits are named as such', () => {
+  const fx = fixture(); fx.push('second');
+  sh(fx.app, 'chmod 775 a.txt composer.json && chmod 775 artisan');
+  assert.match(sh(fx.app, 'git -c core.fileMode=true status --porcelain'), /a\.txt/, 'git itself sees the mode change');
+  const r = run(fx);
+  assert.equal(r.code, 0, r.out);
+  const fx2 = fixture(); fx2.push('third');
+  fs.writeFileSync(path.join(fx2.app, 'a.txt'), 'v1\r\n');
+  const r2 = run(fx2);
+  assert.notEqual(r2.code, 0); assert.match(r2.out, /only difference is line endings/);
 });
 
 test('redeploy: a failing composer leaves the app in maintenance mode and says so; a failure before any change puts it back live', () => {
