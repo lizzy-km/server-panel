@@ -743,8 +743,12 @@ function pagePackages() {
   const strip = h('div', { class: 'strip hidden' }), seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' });
   let onlySec = false;
   const search = h('input', { class: 'grow', placeholder: 'Filter packages…', oninput: () => draw() });
-  const sort = { key: 'name', dir: 'asc', onSort(k) { sort.dir = sort.key === k && sort.dir === 'asc' ? 'desc' : 'asc'; sort.key = k; draw(); } };
-  let data = null;
+  const sort = { key: 'sev', dir: 'asc', onSort(k) { sort.dir = sort.key === k && sort.dir === 'asc' ? 'desc' : 'asc'; sort.key = k; draw(); } };
+  let data = null; let checkedAt = null;
+  const SEV = { Critical: 0, Important: 1, Moderate: 2, Low: 3 };
+  // packages that only take full effect after a reboot or a service restart
+  const RESTART = /^(kernel|glibc|systemd|dbus|openssl|linux-firmware|microcode|dracut)/;
+  const checked = h('span', { class: 'muted', style: { fontSize: '12.5px' } });
   const refresh = h('button', { cmd: 'dnf -q check-update --refresh\ndnf -q updateinfo list --security' }, 'Check for updates');
   const secBtn = h('button', { class: 'primary', disabled: true, cmd: 'dnf -y upgrade --security' }, 'Install security updates');
   const allBtn = h('button', { class: 'danger', disabled: true, cmd: 'dnf -y upgrade' }, 'Update everything');
@@ -755,7 +759,7 @@ function pagePackages() {
     for (const b of [refresh, secBtn, allBtn]) b.disabled = true;
     try {
       const r = await api('/api/packages/upgrade', { method: 'POST', body });
-      modal('dnf output', h('pre', { class: 'out' }, r.output || '(no output)'), { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] });
+      modal('dnf finished', h('div', {}, h('div', { class: 'notice', style: { marginBottom: '10px' } }, h('span', { class: 'badge ok', style: { marginRight: '8px' } }, 'done'), 'dnf completed without errors. The list was refreshed; if a reboot is needed the banner at the top of the page says so.'), h('details', {}, h('summary', {}, 'Full dnf output'), h('pre', { class: 'out' }, r.output || '(no output)'))), { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] });
     } catch (e) { fail(e); }
     for (const b of [refresh, secBtn, allBtn]) b.disabled = false;
     load(true);
@@ -767,25 +771,29 @@ function pagePackages() {
   function draw() {
     if (!data) return;
     banner.replaceChildren();
+    if (data.busy) banner.append(h('div', { class: 'alert' }, 'Another package operation is running on this server right now. Check again in a minute.'));
     if (data.rebootRequired) banner.append(h('div', { class: 'alert' }, '⚠ A reboot is recommended (core packages were updated since boot). ', isAdmin && (currentServer() || {}).kind === 'ssh' ? h('button', { class: 'sm danger', cmd: 'systemctl reboot   # after you type the server name to confirm', onclick: rebootDialog }, 'Reboot server…') : null));
     if (data.error) { box.replaceChildren(h('div', { class: 'notice' }, data.error)); return; }
     secBtn.disabled = !data.securityCount; allBtn.disabled = !data.updates.length;
     const n = data.updates.length;
     if (n) {
       strip.className = 'strip';
-      strip.replaceChildren(h('span', { class: 'label' }, `${n} update${n === 1 ? '' : 's'} available`), h('span', { class: 'muted' }, data.securityCount ? `${data.securityCount} security` : 'no security fixes'), h('span', { class: 'grow' }),
+      const hi = data.updates.filter((u) => u.security === 'Critical' || u.security === 'Important').length;
+      strip.replaceChildren(h('span', { class: 'label' }, `${n} update${n === 1 ? '' : 's'} available`), h('span', { class: 'muted' }, data.securityCount ? `${data.securityCount} security${hi ? ` · ${hi} critical or important` : ''}` : 'no security fixes'), h('span', { class: 'grow' }),
         isAdmin ? secBtn : null, isAdmin ? allBtn : null);
     } else strip.className = 'strip hidden';
-    const shown = onlySec ? data.updates.filter((u) => u.security) : data.updates;
+    const all = data.updates.map((u) => ({ ...u, sev: u.security ? (SEV[u.security] ?? 4) : 9 }));
+    const shown = onlySec ? all.filter((u) => u.security) : all;
+    checked.textContent = checkedAt ? `Checked ${checkedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
     seg.replaceChildren(...[[false, 'All', n], [true, 'Security', data.securityCount]].map(([val, label, count]) =>
       h('button', { class: onlySec === val ? 'active' : '', 'aria-pressed': String(onlySec === val), onclick: () => { onlySec = val; draw(); } }, label, h('span', { class: 'cnt' }, count))));
     seg.style.display = n ? '' : 'none';
     box.replaceChildren(dataTable({
       columns: [
-        { key: 'name', label: 'Package' },
-        { key: 'security', label: 'Security', render: (u) => (u.security ? h('span', { class: 'badge ' + (['Critical', 'Important'].includes(u.security) ? 'bad' : 'warn'), title: u.advisory }, u.security) : h('span', { class: 'muted' }, '–')) },
+        { key: 'name', label: 'Package', phone: 'title', render: (u) => h('span', {}, u.name, RESTART.test(u.name) ? h('span', { class: 'badge warn', style: { marginLeft: '8px' }, title: 'Takes full effect after a reboot or restart of services that use it' }, 'needs restart') : null) },
+        { key: 'sev', label: 'Security', render: (u) => (u.security ? h('span', { class: 'badge ' + (['Critical', 'Important'].includes(u.security) ? 'bad' : 'warn'), title: u.advisory }, u.security) : h('span', { class: 'muted' }, '–')) },
         { key: 'version', label: 'New version', render: (u) => h('span', {}, u.version, u.arch ? h('span', { class: 'muted' }, ` · ${u.arch}`) : null) },
-        { key: 'repo', label: 'Repo' },
+        { key: 'repo', label: 'Repo', phone: 'hide' },
       ],
       rows: shown, sort, filterText: search.value, empty: onlySec ? 'No security updates 🎉' : 'System is up to date 🎉',
       rowActions: isAdmin ? (u) => h('button', { class: 'sm', cmd: `dnf -y upgrade ${u.name}`, onclick: () => run({ packages: [u.name] }, `Update ${u.name}`) }, 'Update') : null,
@@ -796,12 +804,12 @@ function pagePackages() {
     try {
       const r = await api('/api/packages' + (force ? '?refresh=1' : ''));
       if (!r.available) { box.replaceChildren(h('div', { class: 'notice' }, r.error)); return; }
-      data = r; draw();
+      data = r; checkedAt = new Date(); draw();
     } catch (e) { box.replaceChildren(h('div', { class: 'notice' }, e.message)); }
   }
   load(false);
   return h('div', {}, pageHeader('System updates', `dnf updates on ${(currentServer() || {}).name || 'this server'}`, refresh),
-    banner, strip, h('div', { class: 'toolbar' }, seg, search), box);
+    banner, strip, h('div', { class: 'toolbar' }, seg, search, checked), box);
 }
 
 // ---------------------------------------------------------------- links to published container ports
@@ -2029,18 +2037,41 @@ function editServerDialog(sv) {
   });
 }
 
+const serverTestResults = {}; // server id -> { ok, text, at }: what the last Test said, kept until the page is reloaded
 function pageServers() {
-  const box = h('div', {});
+  const box = h('div', {}), strip = h('div', { class: 'strip hidden' });
+  const lastTest = serverTestResults;
+  const testAllBtn = h('button', { cmd: 'ssh <user>@<host> true   # for every server, one after another' }, 'Test all');
+  let current = [];
+  async function testOne(x) {
+    try { const r = await api('/api/servers/test', { method: 'POST', body: { id: x.id } }); lastTest[x.id] = { ok: !!r.sudo, text: `OK in ${r.latencyMs} ms · ${r.os || 'Linux'} · user ${r.user} · sudo ${r.sudo ? 'available' : 'NOT available'}`, at: new Date() }; return r; }
+    catch (e) { lastTest[x.id] = { ok: false, text: e.message, at: new Date() }; throw e; }
+  }
+  testAllBtn.onclick = async () => {
+    testAllBtn.disabled = true; testAllBtn.textContent = 'Testing…';
+    for (const x of current) { try { await testOne(x); } catch { /* shown on the card */ } }
+    testAllBtn.disabled = false; testAllBtn.textContent = 'Test all';
+    load().then(render);
+  };
   async function load() {
     await loadServers();
-    const rows = state.servers.filter((x) => x.kind === 'ssh');
-    if (!rows.length) { box.replaceChildren(h('div', { class: 'card empty' }, 'No servers yet. Add one to get started.')); return; }
+    const rows = state.servers.filter((x) => x.kind === 'ssh'); current = rows;
+    testAllBtn.style.display = rows.length > 1 ? '' : 'none';
+    if (!rows.length) {
+      strip.className = 'strip hidden';
+      box.replaceChildren(h('div', { class: 'card empty' }, h('p', {}, 'No servers yet.'), h('p', { class: 'muted' }, 'Add a server with its address, the SSH user and a private key. The user needs sudo for installs and service control.'), h('button', { class: 'primary', onclick: addServerDialog }, 'Add your first server')));
+      return;
+    }
+    const up = rows.filter((x) => x.status === 'connected').length, bad = rows.filter((x) => x.status === 'error').length;
+    strip.className = 'strip';
+    strip.replaceChildren(h('span', { class: 'label' }, `${rows.length} server${rows.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `${up} connected${bad ? ` · ${bad} with errors` : ''}`));
     box.replaceChildren(h('div', { class: 'items' }, rows.map((x) => {
       const test = h('button', { class: 'sm', cmd: `ssh ${x.username}@${x.host} -p ${x.port} true   # opens an SSH connection and measures the delay` }, 'Test');
-      test.onclick = act(test, async () => { const r = await api('/api/servers/test', { method: 'POST', body: { id: x.id } }); toast(`${x.name}: OK in ${r.latencyMs} ms — ${r.os || 'Linux'}, user ${r.user}, sudo ${r.sudo ? 'available' : 'NOT available'}`, !r.sudo); load().then(render); });
+      test.onclick = act(test, async () => { try { const r = await testOne(x); toast(`${x.name}: OK in ${r.latencyMs} ms`, !r.sudo); } catch (e) { fail(e); } load().then(render); });
+      const lt = lastTest[x.id];
       return itemCard({
         title: x.name, badge: statusBadge(x), sub: h('span', { class: 'mono' }, `${x.username}@${x.host}:${x.port}`),
-        meta: [['SSH key', h('span', { title: x.keyComment || '' }, `${x.keyType} · ${x.keyFingerprint.slice(0, 22)}…`)], ['Host key', h('span', { class: 'mono', title: x.hostKey }, x.hostKey.slice(0, 22) + '…')], ['sudo', x.useSudo ? 'yes' : 'no']],
+        meta: [['SSH key', h('span', { title: x.keyComment || '' }, `${x.keyType} · ${x.keyFingerprint.slice(0, 22)}…`)], ['Host key', h('span', { class: 'mono', title: x.hostKey }, x.hostKey.slice(0, 22) + '…')], ['sudo', x.useSudo ? 'yes' : 'no'], ...(x.lastError && x.status === 'error' && !lt ? [['Last error', h('span', { class: 'badge bad', style: { whiteSpace: 'normal' } }, x.lastError)]] : []), ...(lt ? [['Last test', h('span', { title: lt.at.toLocaleString() }, h('span', { class: 'badge ' + (lt.ok ? 'ok' : 'bad'), style: { marginRight: '6px' } }, lt.ok ? '✓' : '✗'), lt.text)]] : [])],
         actions: [
           h('button', { class: 'sm primary', onclick: () => { selectServer(x.id); location.hash = '#/dashboard'; } }, 'Open'), test,
           h('button', { class: 'sm', cmd: 'panel: edit the saved connection details', onclick: () => editServerDialog(x) }, 'Edit'),
@@ -2053,7 +2084,7 @@ function pageServers() {
   }
   load().catch(fail);
   const vaultNote = state.features.vault === 'env' ? 'SSH keys are encrypted with PANEL_SECRET.' : 'SSH keys are encrypted with a key stored in the panel’s data directory. Set PANEL_SECRET to keep that key off disk.';
-  return h('div', {}, pageHeader('Servers', 'Machines this panel manages over SSH', h('button', { class: 'primary', onclick: addServerDialog }, 'Add server')), box,
+  return h('div', {}, pageHeader('Servers', 'Machines this panel manages over SSH', testAllBtn, h('button', { class: 'primary', onclick: addServerDialog }, 'Add server')), strip, box,
     h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '14px' } }, `${vaultNote} Private keys are never shown again after upload.`));
 }
 
