@@ -18,6 +18,7 @@ const { BackupManager } = require('./lib/backups');
 const { ComposeManager } = require('./lib/compose');
 const { RegistryManager } = require('./lib/registry');
 const swap = require('./lib/swap');
+const pins = require('../public/pins.js'); // the same module the Files page uses, so what is stored is checked by the rules the page follows
 const { SecurityManager } = require('./lib/security');
 const { SshConfigManager } = require('./lib/sshconfig');
 const { MysqlPanel } = require('./lib/mysqlpanel');
@@ -42,7 +43,7 @@ function mergeEnvText(text, vars) {
 function createApp(overrides = {}) {
   const config = { ...loadConfig(), ...overrides };
   const store = new JsonStore(path.join(config.dataDir, 'panel.json'), {
-    users: [], sessions: {}, servers: [], apps: [], sites: [], deploys: [], laravel: [], registries: [], settings: { alerts: { cpu: 90, mem: 90, disk: 90 } },
+    users: [], sessions: {}, servers: [], apps: [], sites: [], deploys: [], laravel: [], registries: [], filePins: {}, settings: { alerts: { cpu: 90, mem: 90, disk: 90 } },
   });
   const audit = new AuditLog(path.join(config.dataDir, 'audit.log'));
   const auth = new Auth(store, { sessionHours: config.sessionHours });
@@ -197,6 +198,7 @@ function createApp(overrides = {}) {
     const rec = servers.records.find((r) => r.id === id);
     servers.remove(id);
     deploy.forgetServer(id);
+    if (store.data.filePins && store.data.filePins[id]) { delete store.data.filePins[id]; store.save(); } // its pins go with it
     note(ctx, 'server_remove', rec ? rec.name : id);
     return { ok: true };
   });
@@ -422,6 +424,19 @@ function createApp(overrides = {}) {
     deploy.runner.run({ id, host, script, timeout: 30 * 60 * 1000 }).catch(() => {});
     note(ctx, 'compose_' + b.action, `${name}${b.service ? ' / ' + b.service : ''}${b.removeVolumes === true ? ' (with volumes)' : ''}`);
     return { id };
+  });
+
+  // --- pinned files and folders (per server; real paths, grouped) ---
+  scoped('GET', '/api/files/pins', 'admin', async (ctx) => ({ groups: ((store.data.filePins || {})[ctx.srv.id] || { groups: [] }).groups }));
+  scoped('PUT', '/api/files/pins', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req, 256 * 1024);
+    let groups;
+    try { groups = pins.pinsValidate(b.groups); } catch (e) { throw httpError(400, e.message); }
+    if (!store.data.filePins) store.data.filePins = {};
+    store.data.filePins[ctx.srv.id] = { groups };
+    store.save();
+    note(ctx, 'files_pins', `${pins.pinsCount(groups)} pinned in ${groups.length} group(s)`);
+    return { groups };
   });
 
   // --- files (admin only) ---

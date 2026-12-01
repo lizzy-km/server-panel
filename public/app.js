@@ -318,6 +318,7 @@ const ICONS = {
   theme: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M12 3v18a9 9 0 0 0 0-18z', fill: 'currentColor' }]],
   signout: [['path', { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4' }], ['polyline', { points: '16 17 21 12 16 7' }], ['line', { x1: 21, y1: 12, x2: 9, y2: 12 }]],
   chevron: [['polyline', { points: '6 9 12 15 18 9' }]],
+  star: [['polygon', { points: '12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2' }]],
 };
 function icon(name, size = 18) {
   return h('svg', { class: 'ico', viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false' },
@@ -1487,12 +1488,96 @@ function pageFiles() {
   }
   const ffail = (e, vpath) => (e && e.message === 'Permission denied' ? permissionHelp(vpath) : fail(e)); // vpath: the folder that was refused (default: the open one)
 
-  async function go(path) {
-    try {
-      const r = await api('/api/files/list?path=' + encodeURIComponent(path));
-      cwd = r.path; loaded = true; sessionStoragePut(cwdKey, cwd);
-      drawCrumbs();
-      listBox.replaceChildren(dataTable({
+  // ---- pinned files and folders (stored on the panel per server, as real paths, in groups)
+  let pinGroups = []; let pinsLoaded = false; let lastListing = null;
+  const toReal = (v) => (rootReal === '/' ? v : (v === '/' ? rootReal : rootReal + v));
+  const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const lsPut = (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
+  const lastGroupKey = `panel-pin-group-${state.server}`;
+  const collapsedKey = `panel-pin-collapsed-${state.server}`;
+  const pinnedEl = h('div', { class: 'pinned-wrap' });
+  const defaultGroup = () => { const g = lsGet(lastGroupKey); return pinGroups.some((x) => x.name === g) ? g : (pinGroups[0] ? pinGroups[0].name : PIN_DEFAULT_GROUP); };
+  async function savePins(next, msg) {
+    try { const r = await api('/api/files/pins', { method: 'PUT', body: { groups: next } }); pinGroups = r.groups; if (msg) toast(msg); } catch (e) { fail(e); }
+    drawPinned(); redrawList(); drawCrumbs();
+  }
+  function togglePin(real, type) {
+    if (pinsHas(pinGroups, real)) return savePins(pinsRemove(pinGroups, real), 'Unpinned');
+    const g = defaultGroup(); lsPut(lastGroupKey, g);
+    return savePins(pinsAdd(pinGroups, g, { path: real, type }), `Pinned to “${g}”`);
+  }
+  /** Pick a group (or make a new one): used by “Pin to a group…” and “Move to group…”. */
+  function groupDialog(title, current, onPick) {
+    const NEW = '\u0000new';
+    const names = pinGroups.map((g) => g.name);
+    const sel = h('select', {}, names.map((n) => h('option', { value: n, selected: n === current }, n)), h('option', { value: NEW }, 'New group…'));
+    const nm = h('input', { placeholder: 'Group name, e.g. Websites', maxlength: 40, class: names.length ? 'hidden' : '' });
+    if (!names.length) sel.value = NEW;
+    sel.onchange = () => nm.classList.toggle('hidden', sel.value !== NEW);
+    const err = h('div', { class: 'alert crit hidden', role: 'alert' });
+    modal(title, h('div', { style: { display: 'grid', gap: '10px' } }, err, h('div', { class: 'field', style: { margin: 0 } }, h('label', {}, 'Group'), sel), nm), { actions: [
+      { label: 'Cancel', onclick: (c) => c() },
+      { label: 'OK', cls: 'primary', onclick: (close) => {
+        const name = sel.value === NEW ? nm.value.trim() : sel.value;
+        if (!name) { err.textContent = 'Give the group a name.'; err.classList.remove('hidden'); return; }
+        close(); lsPut(lastGroupKey, name); onPick(name);
+      } },
+    ] });
+  }
+  function openPin(it) {
+    const v = virt(it.path);
+    if (v === null) { toast(`${it.path} is outside this server's file manager root.`, true); return; }
+    if (it.type === 'dir') { go(v).catch(() => {}); return; }
+    go(parent(v)).then(() => edit(v)).catch(() => {});
+  }
+  function drawPinned() {
+    if (!pinsLoaded) { pinnedEl.replaceChildren(); return; }
+    const total = pinsCount(pinGroups);
+    if (!pinGroups.length) {
+      pinnedEl.replaceChildren(h('div', { class: 'muted pin-hint' }, icon('star', 14), 'Pin folders and files you use often with the star on any row. They stay here, at the top, in groups you choose.'));
+      return;
+    }
+    const collapsed = lsGet(collapsedKey) === '1';
+    const newGroup = h('button', { class: 'sm', cmd: 'panel: adds an empty group of pins (stored in the panel, nothing changes on the server)', onclick: async () => {
+      const name = await promptDialog('New group', 'Group name');
+      if (name === null || name === undefined) return;
+      try { await savePins(pinsAddGroup(pinGroups, name)); } catch (e) { fail(e); }
+    } }, 'New group');
+    const toggle = h('button', { class: 'sm', 'aria-expanded': String(!collapsed), onclick: () => { lsPut(collapsedKey, collapsed ? '0' : '1'); drawPinned(); } }, collapsed ? 'Show' : 'Hide');
+    const head = h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, h('h2', { style: { margin: 0, display: 'flex', alignItems: 'center', gap: '8px' } }, icon('star', 16), `Pinned (${total})`), h('span', { class: 'row' }, collapsed ? null : newGroup, toggle));
+    const dragPath = (e) => (e.dataTransfer && e.dataTransfer.getData('text/plain')) || '';
+    const groupBlock = (g) => {
+      const chips = h('div', { class: 'pchips' }, g.items.length ? g.items.map((it) => {
+        const v = virt(it.path); const reachable = v !== null;
+        const active = reachable && it.type === 'dir' && cwd === v;
+        const el = h('div', { class: 'pin' + (active ? ' active' : '') + (reachable ? '' : ' off'), draggable: 'true' },
+          h('button', { class: 'pin-open', disabled: !reachable, title: reachable ? `${it.path}${it.type === 'dir' ? '' : ' (file)'}` : `${it.path} is outside this server's file manager root`, onclick: () => openPin(it) }, icon(it.type === 'dir' ? 'files' : 'logs', 15), h('span', {}, pinTitle(it))),
+          actionMenu([
+            { label: 'Rename…', cmd: 'panel: changes the name shown on the pin (the file or folder itself is not renamed)', onclick: async () => { const l = await promptDialog('Rename pin', 'Name shown here (empty = the real name)', pinTitle(it)); if (l !== null && l !== undefined) savePins(pinsRenameItem(pinGroups, it.path, l.trim() === baseName(it.path) ? '' : l)); } },
+            { label: 'Move to group…', cmd: 'panel: moves the pin to another group', onclick: () => groupDialog('Move to group', g.name, (name) => { try { savePins(pinsMove(name === g.name || pinGroups.some((x) => x.name === name) ? pinGroups : pinsAddGroup(pinGroups, name), it.path, name)); } catch (e) { fail(e); } }) },
+            { label: 'Unpin', cls: 'danger', cmd: 'panel: removes the pin (nothing changes on the server)', onclick: () => savePins(pinsRemove(pinGroups, it.path), 'Unpinned') },
+          ], 'Pin options'));
+        el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', it.path); e.dataTransfer.effectAllowed = 'move'; el.classList.add('dragging'); });
+        el.addEventListener('dragend', () => el.classList.remove('dragging'));
+        el.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
+        el.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const src = dragPath(e); if (src && src !== it.path && pinsHas(pinGroups, src)) savePins(pinsMove(pinGroups, src, g.name, it.path)); });
+        return el;
+      }) : [h('span', { class: 'pempty' }, 'Drag a pin here')]);
+      const block = h('div', { class: 'pgroup' },
+        h('div', { class: 'pghead' }, h('span', {}, g.name), h('span', { class: 'cnt' }, String(g.items.length)), actionMenu([
+          { label: 'Rename group…', cmd: 'panel: renames the group', onclick: async () => { const n = await promptDialog('Rename group', 'Group name', g.name); if (n === null || n === undefined) return; try { await savePins(pinsRenameGroup(pinGroups, g.name, n)); } catch (e) { fail(e); } } },
+          { label: g.items.length ? `Delete group and unpin ${g.items.length}…` : 'Delete group…', cls: 'danger', cmd: 'panel: deletes the group and its pins (nothing changes on the server)', onclick: async () => { if (await confirmDialog('Delete this group?', g.items.length ? `“${g.name}” and its ${g.items.length} pin(s) are removed from this list. The files and folders themselves are not touched.` : `“${g.name}” is removed.`, 'Delete')) savePins(pinsDeleteGroup(pinGroups, g.name)); } },
+        ], 'Group options')), chips);
+      block.addEventListener('dragover', (e) => { e.preventDefault(); block.classList.add('over'); });
+      block.addEventListener('dragleave', (e) => { if (!block.contains(e.relatedTarget)) block.classList.remove('over'); });
+      block.addEventListener('drop', (e) => { e.preventDefault(); block.classList.remove('over'); const src = dragPath(e); if (src && pinsHas(pinGroups, src)) savePins(pinsMove(pinGroups, src, g.name)); });
+      return block;
+    };
+    pinnedEl.replaceChildren(h('div', { class: 'card pinned' }, head, ...(collapsed ? [] : pinGroups.map(groupBlock))));
+  }
+
+  function renderList(r) {
+    listBox.replaceChildren(dataTable({
         columns: [
           { key: 'name', label: 'Name', render: (e) => e.type === 'dir'
             ? h('a', { class: 'fname', href: '#', onclick: (ev) => { ev.preventDefault(); go(join(cwd, e.name)); } }, icon('files', 16), e.name)
@@ -1502,17 +1587,30 @@ function pageFiles() {
         ],
         rows: r.entries, sort: { key: 'name', dir: 'asc', onSort() {} }, empty: 'This folder is empty',
         rowActions: (e) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+          (() => { const real = toReal(join(cwd, e.name)); const type = e.type === 'dir' ? 'dir' : 'file'; const on = pinsHas(pinGroups, real); return h('button', { class: 'sm star' + (on ? ' on' : ''), title: on ? 'Unpin' : 'Pin to the top', 'aria-pressed': String(on), 'aria-label': `${on ? 'Unpin' : 'Pin'} ${e.name}`, cmd: 'panel: pins it at the top of this page (nothing changes on the server)', onclick: () => togglePin(real, type) }, icon('star', 14)); })(),
           e.type === 'file' ? h('a', { class: 'btn sm', style: { textDecoration: 'none', fontSize: '12px', padding: '3px 9px' }, href: withServer('/api/files/download?path=' + encodeURIComponent(join(cwd, e.name))) }, 'Download') : null,
           actionMenu([
+            { label: 'Pin to a group…', cmd: 'panel: pins it at the top of this page, in a group you choose', onclick: () => { const real = toReal(join(cwd, e.name)); groupDialog('Pin to group', defaultGroup(), (name) => { try { savePins(pinsAdd(pinGroups.some((x) => x.name === name) ? pinGroups : pinsAddGroup(pinGroups, name), name, { path: real, type: e.type === 'dir' ? 'dir' : 'file' }), `Pinned to “${name}”`); } catch (er) { fail(er); } }); } },
             { label: 'Rename…', cmd: `SFTP rename ${e.name}   # no shell command`, onclick: () => rename(e) },
             { label: 'Permissions (chmod)…', cmd: `SFTP chmod <mode> ${e.name}   # same as: chmod <mode> ${e.name}`, onclick: () => chmod(e) },
             { label: e.type === 'dir' ? 'Delete folder…' : 'Delete…', cls: 'danger', cmd: `SFTP ${e.type === 'dir' ? 'rmdir / delete' : 'remove'} ${e.name}   # same as: rm ${e.type === 'dir' ? '-r ' : ''}${e.name}`, onclick: () => del(e) },
           ])),
       }));
+  }
+  const redrawList = () => { if (lastListing) renderList(lastListing); };
+
+  async function go(path) {
+    try {
+      const r = await api('/api/files/list?path=' + encodeURIComponent(path));
+      cwd = r.path; loaded = true; sessionStoragePut(cwdKey, cwd);
+      drawCrumbs();
+      lastListing = r; renderList(r);
     } catch (e) { ffail(e, path); if (!loaded && cwd !== '/') { cwd = '/'; go('/'); } }
   }
+  const pinFolder = h('button', { cmd: 'panel: pins this folder at the top of this page (nothing changes on the server)', onclick: () => togglePin(toReal(cwd), 'dir') });
   function drawCrumbs() {
     drawPlaces();
+    { const on = pinsHas(pinGroups, toReal(cwd)); pinFolder.replaceChildren(icon('star', 14), on ? ' Pinned' : ' Pin folder'); pinFolder.className = 'star' + (on ? ' on' : ''); pinFolder.setAttribute('aria-pressed', String(on)); }
     const parts = cwd.split('/').filter(Boolean);
     let acc = '';
     crumbs.replaceChildren(h('a', { onclick: () => go('/') }, '⌂ root'), ...parts.flatMap((p) => { acc += '/' + p; const target = acc; return [h('span', { class: 'muted' }, '/'), h('a', { onclick: () => go(target) }, p)]; }));
@@ -1563,13 +1661,15 @@ function pageFiles() {
   root.addEventListener('dragleave', (e) => { if (e.target === drop) drop.classList.add('hidden'); });
   root.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.add('hidden'); upload([...e.dataTransfer.files]); });
   root.append(pageHeader('Files', `Browse and edit files on ${(currentServer() || {}).name || ''} (root: ${(currentServer() || {}).fileRoot || '/'})`),
-    accessStrip, placesEl,
+    accessStrip, pinnedEl, placesEl,
     h('div', { class: 'toolbar' }, crumbs, h('span', { class: 'grow' }),
+      pinFolder,
       h('button', { cmd: 'SFTP list parent folder   # same as: ls -la ..', onclick: () => go(parent(cwd)) }, '↑ Up'), h('button', { cmd: 'SFTP list this folder   # same as: ls -la', onclick: () => go(cwd) }, 'Refresh'),
       actionMenu([{ label: 'New file…', cmd: 'SFTP create empty file   # same as: touch <name>', onclick: () => newItem('file') }, { label: 'New folder…', cmd: 'SFTP mkdir   # same as: mkdir <name>', onclick: () => newItem('dir') }], 'Create', 'New ▾'),
       h('button', { class: 'primary', cmd: 'SFTP upload   # writes the chosen file into this folder', onclick: () => picker.click() }, 'Upload'), picker),
     drop, listBox);
   go(cwd);
+  api('/api/files/pins').then((r) => { pinGroups = r.groups; pinsLoaded = true; drawPinned(); redrawList(); drawCrumbs(); }).catch(() => { pinsLoaded = true; drawPinned(); });
   return root;
 }
 function sessionStorageGet(k) { try { return sessionStorage.getItem(k); } catch { return null; } }
