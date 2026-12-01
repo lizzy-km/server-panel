@@ -17,6 +17,7 @@ const { DatabaseManager } = require('./lib/databases');
 const { BackupManager } = require('./lib/backups');
 const { ComposeManager } = require('./lib/compose');
 const { RegistryManager } = require('./lib/registry');
+const swap = require('./lib/swap');
 const { SecurityManager } = require('./lib/security');
 const { SshConfigManager } = require('./lib/sshconfig');
 const { MysqlPanel } = require('./lib/mysqlpanel');
@@ -382,6 +383,22 @@ function createApp(overrides = {}) {
     note(ctx, 'registry_logout', String(b.registry || 'Docker Hub'));
     return r;
   });
+
+  // --- memory and swap ---
+  scoped('GET', '/api/swap', 'user', async (ctx) => swap.status(ctx.srv.host));
+  const swapJob = async (ctx, script, what) => {
+    await ctx.srv.host.connect();
+    const id = require('crypto').randomUUID();
+    deploy.runner.run({ id, host: ctx.srv.host, script, timeout: 15 * 60 * 1000 }).catch(() => {});
+    note(ctx, what, '');
+    return { id };
+  };
+  scoped('POST', '/api/swap/create', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const mb = swap.checkSize(b.sizeMb);
+    return swapJob(ctx, swap.createScript({ useSudo: ctx.srv.host.useSudo }, mb), `swap_create ${mb}MB`);
+  });
+  scoped('POST', '/api/swap/remove', 'admin', async (ctx) => swapJob(ctx, swap.removeScript({ useSudo: ctx.srv.host.useSudo }), 'swap_remove'));
 
   // --- docker compose projects ---
   scoped('GET', '/api/compose', 'user', async (ctx) => compose.list(ctx.srv.host));
