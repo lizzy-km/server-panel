@@ -92,7 +92,7 @@ function pageDatabases() {
     box.replaceChildren(strip, tabs([
       { id: 'dbs', label: `Databases (${ov.databases.length})`, render: () => dbCard },
       { id: 'users', label: `Users (${ov.users.length})`, render: () => userCard },
-    ], subTab, (id) => { subTab = id; try { sessionStorage.setItem('db.sub', id); } catch { /* ignore */ } }), exportsNote(imp));
+    ], subTab, (id) => { subTab = id; try { sessionStorage.setItem('db.sub', id); } catch { /* ignore */ } }), exportsNote());
   }
   const exportsNote = () => h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Exports are compressed .sql.gz files saved on the server (the five newest per database are kept) and can be downloaded. Importing replaces the database, but the panel saves the previous contents first and restores them automatically if the import fails.');
 
