@@ -86,8 +86,10 @@ function deployCmd(a) {
 /** Live log viewer for a deploy (id) or a provisioning job; polls until finished. */
 /** Where on the server the app lives: /var/www (web root) or /srv/apps, or any other folder. */
 function locationField(baseDir, nameInput) {
-  const known = ['/var/www', '/srv/apps'];
-  const sel = h('select', {}, known.map((p) => h('option', { value: p }, p)), h('option', { value: '' }, 'Another folder…'));
+  // the usual places for sites and services on a server, each with what it is for
+  const PLACES = [['/var/www', 'websites (nginx / Apache)'], ['/srv/apps', "the panel's default for apps"], ['/srv', 'site and service data'], ['/mnt', 'an attached disk'], ['/opt', 'optional software'], ['/var', 'variable data']];
+  const known = PLACES.map(([p]) => p);
+  const sel = h('select', {}, PLACES.map(([p, what]) => h('option', { value: p }, `${p} — ${what}`)), h('option', { value: '' }, 'Another folder…'));
   const custom = h('input', { placeholder: '/opt/sites', class: 'hidden' });
   const preview = h('div', { class: 'muted', style: { fontSize: '12px' } });
   let last = ''; try { last = localStorage.getItem('app.baseDir') || ''; } catch { /* ignore */ }

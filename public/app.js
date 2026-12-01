@@ -1439,15 +1439,58 @@ function pageFiles() {
   const root = h('div', {});
   const cwdKey = 'panel-cwd-' + state.server;
   let cwd = sessionStorageGet(cwdKey) || '/';
+  let loaded = false; // the first successful listing; before that a bad remembered folder falls back to the top
   const crumbs = h('div', { class: 'crumbs' });
   const listBox = h('div', { class: 'card' });
   const join = (a, b) => (a === '/' ? '' : a) + '/' + b;
   const parent = (p) => p.replace(/\/[^/]+\/?$/, '') || '/';
+  const sv = currentServer() || {};
+  const rootReal = (sv.fileRoot || '/').replace(/(.)\/+$/, '$1');
+  // the folders people look for on a server; Home is the SSH user's own folder
+  const homeReal = sv.kind === 'local' ? rootReal : (sv.username === 'root' ? '/root' : `/home/${sv.username}`);
+  const PLACES = [['Home', homeReal], ['/var/www', '/var/www'], ['/srv', '/srv'], ['/mnt', '/mnt'], ['/var', '/var'], ['/opt', '/opt'], ['/etc', '/etc'], ['/tmp', '/tmp']];
+  /** Real server path -> path inside the file manager's root (null when it lies outside the root). */
+  const virt = (real) => { if (rootReal === '/') return real; if (real === rootReal) return '/'; return real.startsWith(rootReal + '/') ? real.slice(rootReal.length) : null; };
+  const placesEl = h('div', { class: 'pills', style: { marginBottom: '10px' }, role: 'group', 'aria-label': 'Places' });
+  function drawPlaces() {
+    placesEl.replaceChildren(...PLACES.map(([label, real]) => {
+      const v = virt(real);
+      const active = v !== null && (cwd === v || (v !== '/' && cwd.startsWith(v + '/')));
+      return h('button', { class: 'pill' + (active ? ' active' : ''), disabled: v === null, title: v === null ? `${real} is outside this server's file manager root (${rootReal}). Use "Allow the whole server" above.` : `Open ${real}`,
+        onclick: () => go(v).catch(() => {}) }, label === 'Home' && sv.kind === 'local' ? 'Root' : label);
+    }));
+  }
+  const accessStrip = h('div', { class: 'strip hidden' });
+  if (rootReal !== '/' && sv.kind === 'ssh') {
+    accessStrip.className = 'strip warn';
+    accessStrip.replaceChildren(h('span', { class: 'grow' }, `The file manager of this server is limited to ${rootReal}, so /var/www, /srv, /mnt and /var are out of reach.`),
+      h('button', { class: 'sm primary', cmd: 'panel: changes this server\'s "File manager root" to / (nothing on the server is changed)', onclick: async () => {
+        if (!(await confirmDialog('Allow the whole server?', 'The Files page will be able to browse every folder on the server, like /var/www, /srv, /mnt and /var. It still works as the SSH user, so folders owned by root stay read-only unless you change their owner in the Terminal.', 'Allow', false))) return;
+        try { await api('/api/servers', { method: 'PUT', body: { id: sv.id, fileRoot: '/' } }); toast('The Files page can now browse the whole server'); await loadServers(); render(); } catch (e) { ffail(e); }
+      } }, 'Allow the whole server'));
+  } else if (rootReal !== '/' && sv.kind === 'local') {
+    accessStrip.className = 'strip';
+    accessStrip.replaceChildren(h('span', { class: 'grow muted' }, `The file manager of this panel host is limited to ${rootReal}. Start the panel with PANEL_FILES_ROOT=/ to browse /var/www, /srv, /mnt and /var.`));
+  }
+  /** Writes fail on folders owned by another user: say why and what to do, instead of just "Permission denied". */
+  function permissionHelp(vpath = cwd) {
+    const user = sv.username || '$USER';
+    const who = sv.username || 'the user the panel runs as';
+    const real = rootReal === '/' ? vpath : (vpath === '/' ? rootReal : rootReal + vpath);
+    const cmd = `sudo chown -R ${user}: ${real}`;
+    modal('Permission denied', h('div', {},
+      h('p', {}, `This folder belongs to another user (often root or the web server), and the Files page works as ${who}.`),
+      h('p', {}, 'Give yourself ownership in the Terminal if you want to change files here:'),
+      copyRow(cmd, 'Command'),
+      h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Only do this for folders you manage (a site folder, for example), not for whole system folders like /var or /etc. Reading and downloading files already works.')),
+      { actions: [{ label: 'Open the Terminal', onclick: (c) => { c(); try { sessionStorage.setItem('cheat.prefill', cmd); } catch { /* ignore */ } location.hash = '#/terminal'; } }, { label: 'Close', cls: 'primary', onclick: (c) => c() }] });
+  }
+  const ffail = (e, vpath) => (e && e.message === 'Permission denied' ? permissionHelp(vpath) : fail(e)); // vpath: the folder that was refused (default: the open one)
 
   async function go(path) {
     try {
       const r = await api('/api/files/list?path=' + encodeURIComponent(path));
-      cwd = r.path; sessionStoragePut(cwdKey, cwd);
+      cwd = r.path; loaded = true; sessionStoragePut(cwdKey, cwd);
       drawCrumbs();
       listBox.replaceChildren(dataTable({
         columns: [
@@ -1466,16 +1509,17 @@ function pageFiles() {
             { label: e.type === 'dir' ? 'Delete folder…' : 'Delete…', cls: 'danger', cmd: `SFTP ${e.type === 'dir' ? 'rmdir / delete' : 'remove'} ${e.name}   # same as: rm ${e.type === 'dir' ? '-r ' : ''}${e.name}`, onclick: () => del(e) },
           ])),
       }));
-    } catch (e) { fail(e); if (cwd !== '/') { cwd = '/'; go('/'); } }
+    } catch (e) { ffail(e, path); if (!loaded && cwd !== '/') { cwd = '/'; go('/'); } }
   }
   function drawCrumbs() {
+    drawPlaces();
     const parts = cwd.split('/').filter(Boolean);
     let acc = '';
     crumbs.replaceChildren(h('a', { onclick: () => go('/') }, '⌂ root'), ...parts.flatMap((p) => { acc += '/' + p; const target = acc; return [h('span', { class: 'muted' }, '/'), h('a', { onclick: () => go(target) }, p)]; }));
   }
   async function edit(path) {
     let data;
-    try { data = await api('/api/files/read?path=' + encodeURIComponent(path)); } catch (e) { return fail(e); }
+    try { data = await api('/api/files/read?path=' + encodeURIComponent(path)); } catch (e) { return ffail(e); }
     const ta = h('textarea', { class: 'editor', spellcheck: false, value: data.content });
     ta.addEventListener('keydown', (e) => {
       if (e.key === 'Tab') { e.preventDefault(); const s = ta.selectionStart; ta.setRangeText('\t', s, ta.selectionEnd, 'end'); }
@@ -1488,15 +1532,15 @@ function pageFiles() {
   }
   async function rename(e) {
     const to = await promptDialog('Rename', 'New path', join(cwd, e.name));
-    if (to) try { await api('/api/files/rename', { method: 'POST', body: { from: join(cwd, e.name), to } }); go(cwd); } catch (x) { fail(x); }
+    if (to) try { await api('/api/files/rename', { method: 'POST', body: { from: join(cwd, e.name), to } }); go(cwd); } catch (x) { ffail(x); }
   }
   async function chmod(e) {
     const mode = await promptDialog('Change permissions', 'Octal mode (e.g. 644)', e.mode);
-    if (mode) try { await api('/api/files/chmod', { method: 'POST', body: { path: join(cwd, e.name), mode } }); go(cwd); } catch (x) { fail(x); }
+    if (mode) try { await api('/api/files/chmod', { method: 'POST', body: { path: join(cwd, e.name), mode } }); go(cwd); } catch (x) { ffail(x); }
   }
   async function del(e) {
     if (!(await confirmDialog('Delete?', `${join(cwd, e.name)}${e.type === 'dir' ? ' and everything inside it' : ''} will be permanently deleted.`, 'Delete'))) return;
-    try { await api('/api/files/delete', { method: 'POST', body: { path: join(cwd, e.name) } }); go(cwd); } catch (x) { fail(x); }
+    try { await api('/api/files/delete', { method: 'POST', body: { path: join(cwd, e.name) } }); go(cwd); } catch (x) { ffail(x); }
   }
   async function newItem(kind) {
     const name = await promptDialog(kind === 'dir' ? 'New folder' : 'New file', 'Name');
@@ -1505,11 +1549,11 @@ function pageFiles() {
       if (kind === 'dir') await api('/api/files/mkdir', { method: 'POST', body: { path: join(cwd, name) } });
       else await api('/api/files/write', { method: 'PUT', body: { path: join(cwd, name), content: '' } });
       go(cwd);
-    } catch (x) { fail(x); }
+    } catch (x) { ffail(x); }
   }
   async function upload(files) {
     for (const f of files) {
-      try { await api(`/api/files/upload?path=${encodeURIComponent(cwd)}&name=${encodeURIComponent(f.name)}`, { method: 'POST', raw: f }); toast(`Uploaded ${f.name}`); } catch (x) { fail(x); }
+      try { await api(`/api/files/upload?path=${encodeURIComponent(cwd)}&name=${encodeURIComponent(f.name)}`, { method: 'POST', raw: f }); toast(`Uploaded ${f.name}`); } catch (x) { ffail(x); }
     }
     go(cwd);
   }
@@ -1519,6 +1563,7 @@ function pageFiles() {
   root.addEventListener('dragleave', (e) => { if (e.target === drop) drop.classList.add('hidden'); });
   root.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.add('hidden'); upload([...e.dataTransfer.files]); });
   root.append(pageHeader('Files', `Browse and edit files on ${(currentServer() || {}).name || ''} (root: ${(currentServer() || {}).fileRoot || '/'})`),
+    accessStrip, placesEl,
     h('div', { class: 'toolbar' }, crumbs, h('span', { class: 'grow' }),
       h('button', { cmd: 'SFTP list parent folder   # same as: ls -la ..', onclick: () => go(parent(cwd)) }, '↑ Up'), h('button', { cmd: 'SFTP list this folder   # same as: ls -la', onclick: () => go(cwd) }, 'Refresh'),
       actionMenu([{ label: 'New file…', cmd: 'SFTP create empty file   # same as: touch <name>', onclick: () => newItem('file') }, { label: 'New folder…', cmd: 'SFTP mkdir   # same as: mkdir <name>', onclick: () => newItem('dir') }], 'Create', 'New ▾'),
@@ -1660,11 +1705,8 @@ function addServerDialog() {
     host: h('input', { placeholder: 'ec2-203-0-113-10.compute-1.amazonaws.com or 203.0.113.10' }),
     port: h('input', { type: 'number', value: 22, min: 1, max: 65535 }),
     username: h('input', { value: 'ec2-user', autocomplete: 'off' }),
-    fileRoot: h('input', { value: '/home/ec2-user' }),
+    fileRoot: h('input', { value: '/' }),
   };
-  let rootTouched = false;
-  f.fileRoot.addEventListener('input', () => { rootTouched = true; });
-  f.username.addEventListener('input', () => { if (!rootTouched) f.fileRoot.value = f.username.value === 'root' ? '/root' : `/home/${f.username.value}`; });
   const key = keyField();
   const field = (label, el, hint) => h('div', { class: 'field' }, h('label', {}, label), el, hint ? h('div', { class: 'muted', style: { fontSize: '12px' } }, hint) : null);
   const body = h('div', {});
@@ -1682,7 +1724,7 @@ function addServerDialog() {
     field('Address', f.host, 'Public DNS name or IP. The panel must be able to reach this on the SSH port (check the security group).'),
     field('Username', f.username, 'Amazon Linux: ec2-user'),
     key.el,
-    field('File manager root', f.fileRoot, 'The Files page is confined to this folder on the server.'));
+    field('File manager root', f.fileRoot, 'The Files page can browse this folder and everything below it. / = the whole server (/var/www, /srv, /mnt, /var…); a folder like /home/ec2-user limits it. Changes are made as the SSH user, so root-owned folders stay read-only.'));
   const step2 = h('div', { class: 'hidden' });
   body.append(step1, step2);
 
@@ -1740,7 +1782,7 @@ function editServerDialog(sv) {
   const close = modal(`Edit ${sv.name}`, h('div', {}, err,
     field('Name', f.name),
     h('div', { class: 'grid', style: { gridTemplateColumns: '2fr 1fr', gap: '12px' } }, field('Address', f.host), field('Port', f.port)),
-    field('Username', f.username), field('File manager root', f.fileRoot),
+    field('Username', f.username), field('File manager root', f.fileRoot, '/ = the whole server (/var/www, /srv, /mnt, /var…). A folder limits the Files page to it.'),
     h('label', { class: 'row', style: { marginBottom: '12px' } }, f.useSudo, 'Use passwordless sudo for privileged actions (services, updates, journal)'),
     h('div', { class: 'field' }, h('label', {}, 'Pinned host key'), h('div', { class: 'fp mono' }, sv.hostKey), reverify, fpBox),
     h('h2', { style: { margin: '14px 0 8px' } }, 'Replace SSH key'), key.el,
