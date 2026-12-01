@@ -1397,13 +1397,18 @@ function pageCompose() {
           if (t === name) run(name, 'delete', { removeVolumes: true }, `Deleting ${name}`); else if (t !== null && t !== undefined) toast('Name did not match, nothing was deleted');
         } }, 'Delete…'),
       ] : [act('Restart', 'restart'), act('Stop', 'stop'), act('Start', 'start'), h('button', { class: 'sm danger', cmd: `docker compose -p ${name} down`, onclick: async () => { if (await confirmDialog('Take the project down?', `Stops and removes the containers of ${name}.`, 'Down')) run(name, 'down'); } }, 'Down')];
+      // the everyday actions stay as buttons; Recreate, Pull, Build, Edit, Take down and Delete move into a menu
+      const KEEP = ['Up', 'Restart', 'Stop', 'Start'];
+      const keepButtons = projectButtons.filter((b) => KEEP.includes(b.textContent));
+      const moreItems = projectButtons.filter((b) => !KEEP.includes(b.textContent)).map((b) => ({ label: b.textContent, cls: b.classList.contains('danger') ? 'danger' : '', cmd: b.getAttribute('data-cmd') || undefined, onclick: () => b.click() }));
+      const moreMenu = moreItems.length ? actionMenu(moreItems, 'More project actions') : null;
       detailBox.replaceChildren(
         h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, h('h2', { style: { margin: 0 } }, `${name} `, h('span', { class: 'badge' }, managedSel ? 'managed by the panel' : 'running on the server, not managed')),
-          h('span', { class: 'row' }, ...projectButtons, isAdmin ? h('button', { class: 'sm', cmd: `docker compose -p ${name} logs --tail 500 -t`, onclick: () => showLogs(name) }, 'Logs') : null)),
+          h('span', { class: 'row' }, ...keepButtons, isAdmin ? h('button', { class: 'sm', cmd: `docker compose -p ${name} logs --tail 500 -t`, onclick: () => showLogs(name) }, 'Logs') : null, moreMenu)),
         dataTable({
-          columns: [{ key: 'service', label: 'Service' }, { key: 'image', label: 'Image' },
+          columns: [{ key: 'service', label: 'Service', phone: 'title' }, { key: 'image', label: 'Image', phone: 'hide' },
             { key: 'state', label: 'State', render: (c) => h('span', { class: 'badge ' + (c.state === 'running' ? 'ok' : c.state === 'exited' ? '' : 'warn') }, c.state + (c.health ? ` (${c.health})` : '')) },
-            { key: 'status', label: 'Status' }, { key: 'ports', label: 'Ports', render: (c) => portCell(c.ports, { id: c.name }) }],
+            { key: 'status', label: 'Status', phone: 'hide' }, { key: 'ports', label: 'Ports', render: (c) => portCell(c.ports, { id: c.name }) }],
           rows: r.services, empty: managedSel ? 'No containers yet. Press Up to create them.' : 'No containers',
           rowActions: isAdmin ? (c) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
             c.state === 'running' && state.features.exec ? h('button', { class: 'sm', cmd: `docker exec ${c.name} sh -c "<what you type>"   # service ${c.service}`, onclick: () => shellModal({ id: c.name, name: `${c.service} (${c.name})` }) }, 'Shell') : null,
@@ -1426,11 +1431,17 @@ function pageCompose() {
           } }, !r.docker ? 'Install Docker' : 'Install Docker Compose') : null));
       detailBox.style.display = 'none'; return;
     }
-    listBox.replaceChildren(h('h2', {}, `Projects (${r.projects.length}) `, h('span', { class: 'muted', style: { fontSize: '13px' } }, `Compose ${r.version}`)), dataTable({
-      columns: [{ key: 'name', label: 'Project' }, { key: 'status', label: 'Status' }, { key: 'managed', label: 'Managed', render: (p) => (p.managed ? 'by the panel' : 'external') }],
-      rows: r.projects, empty: 'No compose projects yet',
-      rowActions: (p) => h('button', { class: 'sm', onclick: () => openProject(p.name) }, 'Open'),
-    }));
+    const stateOf = (p) => { const t = String(p.status || ''); const up = /running/.test(t); const down = /exited|created|paused|dead|restarting/.test(t); return up && down ? 'warn' : up ? 'ok' : ''; };
+    const running = r.projects.filter((p) => stateOf(p) === 'ok').length; const partial = r.projects.filter((p) => stateOf(p) === 'warn').length;
+    listBox.replaceChildren(h('h2', {}, `Projects (${r.projects.length}) `, h('span', { class: 'muted', style: { fontSize: '13px' } }, `Compose ${r.version}`)),
+      r.projects.length ? h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '0 0 8px' } }, `${running} running${partial ? ` · ${partial} partly running` : ''}${r.projects.length - running - partial ? ` · ${r.projects.length - running - partial} stopped` : ''}`) : null,
+      dataTable({
+        columns: [{ key: 'name', label: 'Project', phone: 'title', render: (p) => h('a', { href: '#', onclick: (e) => { e.preventDefault(); openProject(p.name); detailBox.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, p.name) },
+          { key: 'status', label: 'Status', render: (p) => h('span', { class: 'badge ' + stateOf(p) }, p.status || 'no containers') },
+          { key: 'managed', label: 'Managed', phone: 'hide', render: (p) => (p.managed ? 'by the panel' : 'external') }],
+        rows: r.projects, empty: h('div', {}, h('p', {}, 'No compose projects yet.'), h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'A project is one compose.yaml with several containers (a web server plus a database, for example). Start from a template such as nginx + PHP-FPM.'), isAdmin ? h('button', { class: 'primary', onclick: () => editor({ create: true }) }, 'Create the first project') : null),
+        rowActions: (p) => h('button', { class: 'sm', onclick: () => { openProject(p.name); detailBox.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, 'Open'),
+      }));
     if (selected && r.projects.some((p) => p.name === selected)) openProject(selected); else if (selected) { selected = null; detailBox.style.display = 'none'; }
   }
   poll(load, 10000);
