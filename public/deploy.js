@@ -148,6 +148,53 @@ const parseEnvLines = (text) => {
 };
 
 // ---------------------------------------------------------------- readiness (prepare server)
+/** Megabytes as "896 MB" / "1.9 GB". */
+const fmtMb = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
+
+/** Ask how much swap to add, then create it as a live job. Only sizes that leave 1 GB of disk free are offered. */
+function addSwapDialog(st, onDone) {
+  const sizes = [1024, 2048, 4096, 8192].filter((mb) => st.diskFreeMb >= mb + 1024);
+  if (!sizes.length) { toast(`Not enough free disk space (${fmtMb(st.diskFreeMb)} free) for a swap file.`, true); return; }
+  const pick = sizes.includes(st.recommendedMb) ? st.recommendedMb : sizes[sizes.length - 1];
+  const sel = h('select', {}, sizes.map((mb) => h('option', { value: mb, selected: mb === pick }, `${fmtMb(mb)}${mb === st.recommendedMb ? ' (recommended)' : ''}`)));
+  modal('Add swap', h('div', {},
+    h('p', {}, `This server has ${fmtMb(st.memTotalMb)} of memory. Swap is disk space the server can use when memory runs out, so a big install or build becomes slow instead of freezing the whole machine.`),
+    h('div', { class: 'field' }, h('label', {}, 'Size'), sel, h('div', { class: 'muted', style: { fontSize: '12px' } }, `${fmtMb(st.diskFreeMb)} of disk is free. It is one file, /swapfile, kept after a reboot; you can remove it from here again.`))),
+    { actions: [{ label: 'Cancel', onclick: (c) => c() }, { label: 'Add swap', cls: 'primary', cmd: 'dd if=/dev/zero of=/swapfile bs=1M count=<size>\nchmod 600 /swapfile; mkswap /swapfile; swapon /swapfile\necho "/swapfile none swap sw 0 0" >> /etc/fstab\nsysctl -w vm.swappiness=10', onclick: async (close) => {
+      try { const r = await api('/api/swap/create', { method: 'POST', body: { sizeMb: Number(sel.value) } }); close(); logModal('Adding swap', { url: `/api/jobs/log?id=${r.id}`, onDone }); } catch (e) { fail(e); }
+    } }] });
+}
+
+/** Memory and swap of the server, with the safety net (swap) one click away. */
+function swapCard(onChanged) {
+  const admin = isAdminUser();
+  const box = h('div', { class: 'card', style: { marginTop: '14px' } });
+  async function load() {
+    box.replaceChildren(h('h2', {}, 'Memory and swap'), h('div', { class: 'muted' }, 'Checking…'));
+    let st;
+    try { st = await api('/api/swap'); } catch (e) { box.replaceChildren(h('h2', {}, 'Memory and swap'), h('div', { class: 'notice' }, e.message)); return; }
+    const changed = () => { load(); if (onChanged) onChanged(); };
+    const used = Math.max(0, st.memTotalMb - st.memAvailableMb);
+    const bar = (pct) => h('div', { class: 'bar ' + (pct > 90 ? 'bad' : pct > 75 ? 'warn' : '') }, h('span', { style: { width: `${Math.min(100, pct)}%` } }));
+    box.replaceChildren(
+      h('h2', {}, 'Memory and swap', admin ? h('span', { class: 'row' },
+        !st.swapFile.exists && st.swapTotalMb < 512 ? h('button', { class: 'sm primary', cmd: 'dd if=/dev/zero of=/swapfile bs=1M count=<size>; mkswap /swapfile; swapon /swapfile   # kept after a reboot', onclick: () => addSwapDialog(st, changed) }, 'Add swap…') : null,
+        st.swapFile.exists ? h('button', { class: 'sm danger', cmd: 'swapoff /swapfile; rm /swapfile; remove its line from /etc/fstab', onclick: async () => {
+          if (!(await confirmDialog('Remove the swap file?', `Turns off and deletes /swapfile (${fmtMb(st.swapFile.sizeMb)}). Anything currently swapped out is moved back into memory first, so there must be enough free memory.`, 'Remove'))) return;
+          try { const r = await api('/api/swap/remove', { method: 'POST', body: {} }); logModal('Removing swap', { url: `/api/jobs/log?id=${r.id}`, onDone: changed }); } catch (e) { fail(e); }
+        } }, 'Remove swap file') : null) : null),
+      st.atRisk ? h('div', { class: 'alert', style: { marginBottom: '10px' } }, `Only ${fmtMb(st.memTotalMb)} of memory and ${st.swapTotalMb ? fmtMb(st.swapTotalMb) : 'no'} swap: installing dependencies or building a project (npm, webpack, vite) can need more than that and freeze the whole server. ${admin ? 'Add swap so it slows down instead.' : 'Ask an administrator to add swap.'}`) : null,
+      kv([
+        ['Memory', h('div', {}, `${fmtMb(used)} used of ${fmtMb(st.memTotalMb)} · ${fmtMb(st.memAvailableMb)} available`, bar(st.memTotalMb ? (used * 100) / st.memTotalMb : 0))],
+        ['Swap', st.swapTotalMb ? h('div', {}, `${fmtMb(st.swapUsedMb)} used of ${fmtMb(st.swapTotalMb)}`, bar(st.swapTotalMb ? (st.swapUsedMb * 100) / st.swapTotalMb : 0), st.swapFile.active ? h('div', { class: 'muted', style: { fontSize: '12px' } }, 'The panel’s swap file (/swapfile).') : h('div', { class: 'muted', style: { fontSize: '12px' } }, 'Set up outside the panel; the panel leaves it alone.')) : 'none'],
+        ['Disk free', fmtMb(st.diskFreeMb)],
+      ]),
+      h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '10px' } }, 'The panel also protects deploys on small servers: installs and builds run at low priority and Node’s memory is capped to a share of what the server has.'));
+  }
+  load();
+  return box;
+}
+
 function readinessCard(onChanged) {
   const box = h('div', { class: 'card', style: { marginBottom: '14px' } });
   async function load() {
@@ -384,22 +431,30 @@ function pageDeploy() {
     }) : h('div', { class: 'empty' }, admin ? 'No apps yet. Create one to deploy a Node.js project from Git.' : 'No apps yet.'));
   }
   // the Apps list comes first; the Laravel apps and the server setup are one tab away, and a warning strip only shows when tools are missing
-  const strip = h('div', { class: 'strip hidden', role: 'status' });
+  const strip = h('div', { role: 'status' }); // warning strips (missing tools, low memory) appear here only when something is wrong
   const pageTabs = tabs([
     { id: 'apps', label: 'Apps', render: () => { poll(load, 8000); return box; } },
     { id: 'laravel', label: 'Laravel apps', render: () => laravelCard((list) => pageTabs.setLabel('laravel', `Laravel apps (${list.length})`)) },
-    { id: 'setup', label: 'Server setup', render: () => readinessCard(refreshStrip) },
+    { id: 'setup', label: 'Server setup', render: () => h('div', {}, readinessCard(refreshStrip), swapCard(refreshStrip)) },
   ], 'apps');
   setCount = (n) => pageTabs.setLabel('apps', `Apps (${n})`);
   async function refreshStrip() {
-    let r;
-    try { r = await api('/api/provision/status'); } catch { strip.classList.add('hidden'); return; }
-    const missing = ['git', 'nginx', 'certbot'].filter((t) => !r.tools[t].installed);
-    if (!missing.length && r.sudo !== 'no') { strip.classList.add('hidden'); return; }
-    strip.className = 'strip warn';
-    strip.replaceChildren(h('span', { class: 'grow' }, missing.length ? `Not installed on this server: ${missing.map((t) => TOOL_LABEL[t] || t).join(', ')}. ` : '', r.sudo === 'no' ? `User “${r.user}” has no passwordless sudo, so deploys cannot create services.` : ''),
-      admin && missing.length ? h('button', { class: 'sm primary', cmd: 'dnf -y install <the missing tools>   # you pick which ones in the next step', onclick: () => installDialog(missing, refreshStrip) }, 'Install…') : null,
-      h('button', { class: 'sm', onclick: () => pageTabs.select('setup') }, 'Details'));
+    const [r, sw] = await Promise.all([api('/api/provision/status').catch(() => null), api('/api/swap').catch(() => null)]);
+    const strips = [];
+    if (r) {
+      const missing = ['git', 'nginx', 'certbot'].filter((t) => !r.tools[t].installed);
+      if (missing.length || r.sudo === 'no') {
+        strips.push(h('div', { class: 'strip warn' }, h('span', { class: 'grow' }, missing.length ? `Not installed on this server: ${missing.map((t) => TOOL_LABEL[t] || t).join(', ')}. ` : '', r.sudo === 'no' ? `User “${r.user}” has no passwordless sudo, so deploys cannot create services.` : ''),
+          admin && missing.length ? h('button', { class: 'sm primary', cmd: 'dnf -y install <the missing tools>   # you pick which ones in the next step', onclick: () => installDialog(missing, refreshStrip) }, 'Install…') : null,
+          h('button', { class: 'sm', onclick: () => pageTabs.select('setup') }, 'Details')));
+      }
+    }
+    if (sw && sw.atRisk) {
+      strips.push(h('div', { class: 'strip warn' }, h('span', { class: 'grow' }, `This server has only ${fmtMb(sw.memTotalMb)} of memory and ${sw.swapTotalMb ? fmtMb(sw.swapTotalMb) : 'no'} swap. Installing or building a project can freeze it.`),
+        admin ? h('button', { class: 'sm primary', cmd: 'dd if=/dev/zero of=/swapfile bs=1M count=<size>; mkswap /swapfile; swapon /swapfile   # kept after a reboot', onclick: () => addSwapDialog(sw, refreshStrip) }, 'Add swap…') : null,
+        h('button', { class: 'sm', onclick: () => pageTabs.select('setup') }, 'Details')));
+    }
+    strip.replaceChildren(...strips);
   }
   refreshStrip();
   api('/api/laravel').then((r) => pageTabs.setLabel('laravel', `Laravel apps (${r.apps.length})`)).catch(() => {});

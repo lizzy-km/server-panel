@@ -99,8 +99,10 @@ TMP=$(mktemp -d)
 STATE=""; ACTIVATED=0; REL=""
 # run a command string in the release folder with the app's environment, as the app user (own build files, own caches)
 as_app() {
-  local run=(bash -ec 'set -a; . "$1"; set +a; export HOME="$4"; cd "$2"; eval "$3"' _ "$APP_DIR/shared/.env.sh" "\${REL}" "$1" "$APP_DIR/shared/home")
-  if [ -n "$APP_USER" ] && [ "$APP_USER" != "$(id -un)" ]; then sudo -n -u "$APP_USER" "\${run[@]}"; else "\${run[@]}"; fi
+  # small servers freeze when npm or a bundler uses more memory than the machine has: cap Node's heap (60% of RAM, at most 1.5 GB, unless the app sets NODE_OPTIONS itself) and run at low CPU / disk priority
+  local run=(bash -ec 'set -a; . "$1"; set +a; export HOME="$4"; MEM=$(( $(grep -m1 MemTotal "\${PANEL_MEMINFO:-/proc/meminfo}" | tr -dc 0-9) / 1024 )); if [ "$MEM" -lt 3000 ]; then H=$(( MEM * 60 / 100 )); [ "$H" -gt 1536 ] && H=1536; export NODE_OPTIONS="\${NODE_OPTIONS:---max-old-space-size=$H}"; fi; cd "$2"; eval "$3"' _ "$APP_DIR/shared/.env.sh" "\${REL}" "$1" "$APP_DIR/shared/home")
+  local low=(); command -v nice >/dev/null 2>&1 && low+=(nice -n 10); command -v ionice >/dev/null 2>&1 && low+=(ionice -c3)
+  if [ -n "$APP_USER" ] && [ "$APP_USER" != "$(id -un)" ]; then sudo -n -u "$APP_USER" \${low[@]+"\${low[@]}"} "\${run[@]}"; else \${low[@]+"\${low[@]}"} "\${run[@]}"; fi
 }
 # install a file with the app user as owner (when different from the SSH user)
 put() { if [ -n "$APP_USER" ] && [ "$APP_USER" != "$(id -un)" ]; then priv install -m "$3" -o "$APP_USER" "$1" "$2"; else install -m "$3" "$1" "$2"; fi; }
@@ -201,6 +203,13 @@ mkdir -p "$APP_DIR/shared/home"
 if [ -n "$APP_USER" ] && [ "$APP_USER" != "$(id -un)" ]; then priv chown "$APP_USER": "$APP_DIR/shared/home"; fi
 PREV=$(readlink "$APP_DIR/current" 2>/dev/null || true)
 ${tools}
+MEM_MB=$(( $(grep -m1 MemTotal "\${PANEL_MEMINFO:-/proc/meminfo}" | tr -dc 0-9) / 1024 )); SWAP_MB=$(( $(grep -m1 SwapTotal "\${PANEL_MEMINFO:-/proc/meminfo}" | tr -dc 0-9) / 1024 ))
+if [ "$MEM_MB" -lt 2000 ] && [ "$SWAP_MB" -lt 512 ]; then
+  echo
+  echo "!! This server has only $MEM_MB MB of memory and no swap, so installing and building can freeze it."
+  echo "   The panel already limits Node's memory and runs the install at low priority, but add swap to be safe:"
+  echo "   Deploy → Server setup → Memory and swap → Add swap."
+fi
 
 step "Cloning ${ctx.repoLabel} (${ref})"
 ${GIT_AUTH(app, secrets)}git clone --depth 1 --branch ${shq(ref)} -- ${shq(app.repoUrl)} "$REL"
@@ -508,5 +517,5 @@ echo "automatic renewal timer enabled"`);
 
 module.exports = {
   envFileText, envShellText, startScript, unitText, deployScript, rollbackScript, envApplyScript, removeAppScript,
-  detectRepoScript, installScript, TOOLS_CHECK,
+  detectRepoScript, installScript, TOOLS_CHECK, PRIV,
 };
