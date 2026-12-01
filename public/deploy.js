@@ -416,21 +416,32 @@ function pageDeploy() {
   let setCount = null; // set below: updates the Apps tab label
   async function load() {
     await loadPresets();
-    const r = await api('/api/apps');
+    const [r, sitesR] = await Promise.all([api('/api/apps'), api('/api/sites').catch(() => ({ sites: [] }))]);
     apps = r.apps;
     if (typeof setCount === 'function') setCount(apps.length);
-    box.replaceChildren(apps.length ? dataTable({
+    // where each app is reachable: the domains (and paths) pointing at it
+    const where = {};
+    for (const s of sitesR.sites || []) {
+      if (s.upstream && s.upstream.type === 'app') (where[s.upstream.appId] = where[s.upstream.appId] || []).push({ id: s.id, label: s.domain, https: !!s.tls });
+      for (const rt of s.routes || []) if (rt.upstream.type === 'app') (where[rt.upstream.appId] = where[rt.upstream.appId] || []).push({ id: s.id, label: `${s.domain}${rt.path}`, https: !!s.tls });
+    }
+    const failing = apps.filter((x) => x.lastDeploy && x.lastDeploy.status === 'failed').length;
+    const busy = apps.filter((x) => x.deploying).length;
+    const summary = apps.length ? h('div', { class: 'strip' + (failing ? ' warn' : '') }, h('span', { class: 'label' }, `${apps.length} app${apps.length === 1 ? '' : 's'}`),
+      h('span', { class: 'muted' }, `${busy ? `${busy} deploying · ` : ''}${failing ? `${failing} with a failed last deploy · ` : ''}${apps.filter((x) => !where[x.id]).length ? `${apps.filter((x) => !where[x.id]).length} without a domain` : 'all have a domain'}`)) : null;
+    box.replaceChildren(summary, apps.length ? dataTable({
       columns: [
-        { key: 'name', label: 'App', render: (x) => h('a', { href: `#/deploy/${x.id}` }, x.name) },
-        { key: 'repoUrl', label: 'Source', render: (x) => h('span', { class: 'mono' }, `${x.repoUrl.replace(/^https:\/\//, '').replace(/\.git$/, '')} @ ${x.branch}`) },
-        { key: 'framework', label: 'Framework', render: (x) => { const p = PRESET_LIST.find((q) => q.id === x.framework) || {}; return h('span', {}, `${p.icon || ''} ${(p.label || x.framework).replace(/ \(.*\)$/, '')}`, h('span', { class: 'muted' }, x.mode === 'service' ? ` · port ${x.port}` : x.mode === 'static' ? ' · static files' : ' · PHP-FPM')); } },
+        { key: 'name', label: 'App', phone: 'title', render: (x) => h('a', { href: `#/deploy/${x.id}` }, x.name) },
+        { key: 'domain', label: 'Domain', sortable: false, render: (x) => (where[x.id] ? where[x.id].map((w, i) => [i ? ', ' : '', h('a', { href: `#/domains/${w.id}` }, w.label), w.https ? ' 🔒' : '']) : h('a', { href: '#/domains', class: 'muted', title: 'Open Domains to point a domain at this app' }, 'none yet')) },
+        { key: 'repoUrl', label: 'Source', phone: 'hide', render: (x) => h('span', { class: 'mono' }, `${x.repoUrl.replace(/^https:\/\//, '').replace(/\.git$/, '')} @ ${x.branch}`) },
+        { key: 'framework', label: 'Framework', phone: 'hide', render: (x) => { const p = PRESET_LIST.find((q) => q.id === x.framework) || {}; return h('span', {}, `${p.icon || ''} ${(p.label || x.framework).replace(/ \(.*\)$/, '')}`, h('span', { class: 'muted' }, x.mode === 'service' ? ` · port ${x.port}` : x.mode === 'static' ? ' · static files' : ' · PHP-FPM')); } },
         { key: 'lastDeploy', label: 'Last deploy', sortable: false, render: (x) => (x.lastDeploy ? h('span', {}, deployBadge(x.lastDeploy.status), ' ', h('span', { class: 'muted' }, `${shortSha(x.lastDeploy.commit)} · ${ago(x.lastDeploy.startedAt)}`)) : h('span', { class: 'muted' }, 'never')) },
       ],
       rows: apps, empty: '',
       rowActions: (x) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
         admin ? (() => { const b = h('button', { class: 'sm primary', disabled: x.deploying, cmd: deployCmd(x) }, x.deploying ? 'Deploying…' : 'Deploy'); b.onclick = act(b, () => deployNow(x, load)); return b; })() : null,
         h('button', { class: 'sm', onclick: () => { location.hash = `#/deploy/${x.id}`; } }, 'Open')),
-    }) : h('div', { class: 'empty' }, admin ? 'No apps yet. Create one to deploy a Node.js project from Git.' : 'No apps yet.'));
+    }) : h('div', { class: 'empty' }, admin ? h('div', {}, h('p', {}, 'No apps yet.'), h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Create one to deploy a project from Git (Node, Next.js, React, PHP, Python, Java and more) with a zero-downtime switch and automatic rollback. Already running a Laravel app? Add it on the “Laravel apps” tab.'), h('button', { class: 'primary', onclick: () => newAppDialog(apps, (a) => { location.hash = `#/deploy/${a.id}`; }) }, 'Create your first app')) : 'No apps yet.'));
   }
   // the Apps list comes first; the Laravel apps and the server setup are one tab away, and a warning strip only shows when tools are missing
   const strip = h('div', { role: 'status' }); // warning strips (missing tools, low memory) appear here only when something is wrong
