@@ -689,12 +689,23 @@ function pageServices() {
   const search = h('input', { class: 'grow', placeholder: 'Filter services…', oninput: () => draw() });
   const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' });
   const strip = h('div', { class: 'strip bad hidden', role: 'alert' });
-  const sort = { key: 'unit', dir: 'asc', onSort(k) { sort.dir = sort.key === k && sort.dir === 'asc' ? 'desc' : 'asc'; sort.key = k; draw(); } };
+  const sort = { key: 'rank', dir: 'asc', onSort(k) { sort.dir = sort.key === k && sort.dir === 'asc' ? 'desc' : 'asc'; sort.key = k; draw(); } };
   let list = []; let filter = 'all';
+  // the services people look for first, shown as a row of status dots above the table
+  const KEY = [['nginx', 'nginx'], ['php-fpm', 'PHP-FPM'], ['mariadb', 'MariaDB'], ['mysqld', 'MySQL'], ['postgresql', 'PostgreSQL'], ['docker', 'Docker'], ['sshd', 'SSH'], ['crond', 'Cron'], ['fail2ban', 'fail2ban'], ['firewalld', 'Firewall'], ['redis', 'Redis'], ['chronyd', 'Time sync']];
+  const keyRow = h('div', { class: 'pills', style: { marginBottom: '10px' }, role: 'group', 'aria-label': 'Common services' });
+  // stopping these can lock you out of the server (the panel itself connects over SSH) or take the network down
+  const RISKY = /^(sshd|NetworkManager|systemd-networkd|systemd-resolved|amazon-ssm-agent|chronyd)\.service$|^php.*fpm|^nginx|^httpd|^docker/;
+  const RISK_TEXT = { sshd: 'The panel connects to this server over SSH. Stopping sshd ends every SSH session and blocks new ones until you start it again from the cloud console.', NetworkManager: 'Stopping the network service can disconnect this server completely.', 'systemd-networkd': 'Stopping the network service can disconnect this server completely.' };
   const matches = (u, f) => f === 'all' || (f === 'inactive' ? u.active === 'inactive' : u.active === f);
   async function act_(unit, action) {
-    if (['stop', 'disable', 'restart'].includes(action) && !(await confirmDialog(`${action[0].toUpperCase()}${action.slice(1)} ${unit}?`, 'This affects the running system.', action))) return;
+    const base = unit.replace(/\.service$/, '');
+    const extra = RISK_TEXT[base] || (RISKY.test(unit) && action !== 'start' ? 'Sites or apps that depend on it stop answering while it is down.' : '');
+    if (['stop', 'disable', 'restart'].includes(action) && !(await confirmDialog(`${action[0].toUpperCase()}${action.slice(1)} ${unit}?`, `${extra || 'This affects the running system.'}${RISK_TEXT[base] ? '' : ''}`, action, action === 'stop' && !!RISK_TEXT[base]))) return;
     try { await api('/api/services/action', { method: 'POST', body: { unit, action } }); toast(`${action} ${unit}: ok`); load(); } catch (e) { fail(e); }
+  }
+  async function showLogs(unit) {
+    try { const r = await api('/api/logs/journal?lines=150&unit=' + encodeURIComponent(unit)); modal(`Recent log of ${unit}`, h('pre', { class: 'out', style: { maxHeight: '60vh', overflow: 'auto' } }, r.output || '(nothing logged)'), { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] }); } catch (e) { fail(e); }
   }
   async function showStatus(unit) {
     try { const r = await api('/api/services/status?unit=' + encodeURIComponent(unit)); modal(unit, h('pre', { class: 'out' }, r.output), { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] }); } catch (e) { fail(e); }
@@ -703,6 +714,11 @@ function pageServices() {
     const n = (f) => list.filter((u) => matches(u, f)).length;
     seg.replaceChildren(...[['all', 'All'], ['active', 'Active'], ['failed', 'Failed'], ['inactive', 'Inactive']].map(([id, label]) =>
       h('button', { class: (filter === id ? 'active ' : '') + (id === 'failed' && n('failed') ? 'has-failed' : ''), 'aria-pressed': String(filter === id), onclick: () => { filter = id; drawSeg(); draw(); } }, label, h('span', { class: 'cnt' }, n(id)))));
+    keyRow.replaceChildren(...KEY.map(([name, label]) => list.find((u) => u.unit === `${name}.service`)).filter(Boolean).map((u, i) => {
+      const label = KEY.find(([n]) => `${n}.service` === u.unit)[1];
+      return h('button', { class: 'pill', title: `${u.unit}: ${u.active} (${u.sub})`, onclick: () => { search.value = u.unit.replace(/\.service$/, ''); filter = 'all'; drawSeg(); draw(); } }, label, h('span', { class: 'sdot ' + (u.active === 'active' ? 'ok' : u.active === 'failed' ? 'bad' : 'warn'), style: { marginLeft: '6px' }, 'aria-hidden': 'true' }));
+    }));
+    keyRow.style.display = keyRow.children.length ? '' : 'none';
     const failed = list.filter((u) => u.active === 'failed');
     if (failed.length && filter !== 'failed') {
       strip.className = 'strip bad';
@@ -711,20 +727,25 @@ function pageServices() {
     } else strip.className = 'strip bad hidden';
   }
   function draw() {
-    const rows = list.filter((u) => matches(u, filter));
+    const rank = { failed: 0, activating: 1, active: 2 };
+    const rows = list.filter((u) => matches(u, filter)).map((u) => ({ ...u, rank: rank[u.active] ?? 3 }));
     holder.replaceChildren(dataTable({
       columns: [
-        { key: 'unit', label: 'Unit', render: (r) => h('a', { href: '#', title: 'Show systemctl status', onclick: (e) => { e.preventDefault(); showStatus(r.unit); } }, r.unit) },
+        { key: 'unit', label: 'Unit', phone: 'title', render: (r) => h('a', { href: '#', title: 'Show systemctl status', onclick: (e) => { e.preventDefault(); showStatus(r.unit); } }, r.unit) },
         { key: 'active', label: 'State', render: (r) => h('span', { class: 'badge ' + (r.active === 'active' ? 'ok' : r.active === 'failed' ? 'bad' : '') }, `${r.active} (${r.sub})`) },
         { key: 'enabled', label: 'Starts at boot', render: (r) => (isAdmin && ['enabled', 'disabled'].includes(r.enabled)
           ? h('button', { class: 'sm', title: r.enabled === 'enabled' ? 'Click to stop it starting at boot' : 'Click to start it at boot', cmd: `systemctl ${r.enabled === 'enabled' ? 'disable' : 'enable'} ${r.unit}   # ${r.enabled === 'enabled' ? 'no longer starts at boot' : 'starts at boot'}`, onclick: () => act_(r.unit, r.enabled === 'enabled' ? 'disable' : 'enable') }, r.enabled === 'enabled' ? '✓ enabled' : 'disabled')
           : r.enabled) },
-        { key: 'description', label: 'Description', wrap: true },
+        { key: 'description', label: 'Description', wrap: true, phone: 'hide' },
       ],
       rows, sort, filterText: search.value, empty: 'No matching services',
       rowActions: isAdmin ? (r) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
         r.active === 'active' ? h('button', { class: 'sm', cmd: `systemctl restart ${r.unit}`, onclick: () => act_(r.unit, 'restart') }, 'Restart') : h('button', { class: 'sm primary', cmd: `systemctl start ${r.unit}`, onclick: () => act_(r.unit, 'start') }, 'Start'),
-        r.active === 'active' ? h('button', { class: 'sm danger', cmd: `systemctl stop ${r.unit}`, onclick: () => act_(r.unit, 'stop') }, 'Stop') : null) : undefined,
+        actionMenu([
+          { label: 'Status', cmd: `systemctl status ${r.unit}`, onclick: () => showStatus(r.unit) },
+          { label: 'Recent log…', cmd: `journalctl -u ${r.unit} -n 150`, onclick: () => showLogs(r.unit) },
+          r.active === 'active' ? { label: 'Stop…', cls: 'danger', cmd: `systemctl stop ${r.unit}`, onclick: () => act_(r.unit, 'stop') } : null,
+        ], 'More')) : undefined,
     }));
   }
   async function load() {
@@ -733,7 +754,7 @@ function pageServices() {
     list = r.list; drawSeg(); draw();
   }
   poll(load, 10000);
-  return h('div', {}, pageHeader('Services', `systemd units on ${(currentServer() || {}).name || 'this server'}`), strip, h('div', { class: 'toolbar' }, seg, search), holder);
+  return h('div', {}, pageHeader('Services', `systemd units on ${(currentServer() || {}).name || 'this server'}`), strip, keyRow, h('div', { class: 'toolbar' }, seg, search), holder);
 }
 
 // ---------------------------------------------------------------- packages (dnf)

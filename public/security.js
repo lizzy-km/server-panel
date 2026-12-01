@@ -32,10 +32,17 @@ function pageSecurity() {
       'auto-updates': 'dnf -y install dnf-automatic\nsed -i "s/^upgrade_type.*/upgrade_type = security/; s/^apply_updates.*/apply_updates = yes/" /etc/dnf/automatic.conf\nsystemctl enable --now dnf-automatic.timer',
     };
     const bad = s.checks.filter((c) => c.status === 'bad').length; const warn = s.checks.filter((c) => c.status === 'warn').length;
-    const summary = h('div', { class: `alert ${bad ? 'crit' : warn ? 'warn' : 'ok'}` }, bad ? `${bad} thing(s) need attention now` : warn ? `No urgent problems; ${warn} recommendation(s) below` : 'Everything checked looks good');
-    const checks = h('div', { class: 'card' }, h('h2', {}, 'Checkup'), ...s.checks.map((c) => h('div', { class: 'check-row' },
+    const passed = s.checks.length - bad - warn;
+    const summary = h('div', { class: `alert ${bad ? 'crit' : warn ? 'warn' : 'ok'}` }, h('b', {}, `${passed} of ${s.checks.length} checks passed. `), bad ? `${bad} thing${bad === 1 ? ' needs' : 's need'} attention now${warn ? ` and ${warn} more ${warn === 1 ? 'is' : 'are'} recommended` : ''}.` : warn ? `No urgent problems; ${warn} recommendation${warn === 1 ? '' : 's'} below.` : 'Everything checked looks good.');
+    const checkRow = (c) => h('div', { class: 'check-row' },
       h('div', { class: 't' }, h('div', {}, h('strong', {}, c.title), ' ', statusBadge(c.status)), h('div', { class: 'muted', style: { fontSize: '12.5px' } }, c.detail)),
-      c.fix && fixes[c.fix] ? h('button', { class: 'sm primary', cmd: fixCmds[c.fix], onclick: () => fixes[c.fix]() }, 'Fix it') : null)));
+      c.fix && fixes[c.fix] ? h('button', { class: 'sm primary', cmd: fixCmds[c.fix], onclick: () => fixes[c.fix]() }, 'Fix it') : null);
+    const order = { bad: 0, warn: 1 };
+    const open = s.checks.filter((c) => c.status !== 'ok').sort((a, b) => order[a.status] - order[b.status]);
+    const okList = s.checks.filter((c) => c.status === 'ok');
+    const checks = h('div', { class: 'card' }, h('h2', {}, 'Checkup'),
+      ...(open.length ? open.map(checkRow) : [h('div', { class: 'muted' }, 'Nothing to fix.')]),
+      okList.length ? h('details', { class: 'sec', style: { marginTop: '10px' } }, h('summary', {}, `Passed (${okList.length})`), h('div', { class: 'sec-body' }, ...okList.map(checkRow))) : null);
 
     // ---- ssh
     const sshCard = h('div', { class: 'card' }, h('h2', {}, 'SSH access'),
@@ -78,6 +85,7 @@ function pageSecurity() {
 
     // ---- attacks
     const atk = h('div', { class: 'card' }, h('h2', {}, 'Recent login attempts (24 h)'), h('div', {}, `${s.attacks.count} failed attempt(s).`),
+      s.attacks.count > 20 && !(f2.active && f2.jail) ? h('div', { class: 'alert warn', style: { margin: '8px 0' } }, 'Many failed logins and nothing blocks them. Turn on login blocking (fail2ban) on this tab.') : null,
       s.attacks.top.length ? dataTable({ columns: [{ key: 'ip', label: 'Address' }, { key: 'count', label: 'Attempts' }], rows: s.attacks.top, empty: '' }) : null);
 
     // status banner above tabs; each tab carries a coloured dot so problems are visible without opening it
