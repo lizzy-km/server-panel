@@ -532,7 +532,10 @@ function createApp(overrides = {}) {
   route('GET', '/api/jobs/log', 'admin', async (ctx) => {
     const id = q(ctx, 'id');
     if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) throw httpError(400, 'Invalid job id');
-    return deploy.runner.read(id, Number(q(ctx, 'offset', 0)) || 0);
+    const r = deploy.runner.read(id, Number(q(ctx, 'offset', 0)) || 0);
+    const rd = laravel.redeployRecord(id); // a Laravel re-deploy: give the viewer its result and hint (for example "needs PHP 8.4")
+    if (rd) r.deploy = { status: rd.status === 'ok' ? 'success' : rd.status, hint: rd.hint || '' };
+    return r;
   });
 
   route('GET', '/api/presets', 'user', async () => ({ presets: require('./lib/presets').publicPresets() }));

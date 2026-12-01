@@ -56,13 +56,39 @@ const RESOLVE = `resolve_target() {
 }
 `;
 
+/** Before anything changes: can this server's PHP run the packages the NEW composer.lock asks for? Reads the lock from git, installs nothing. */
+const PREFLIGHT = `if [ "$COMPOSER" = 1 ] && command -v composer >/dev/null 2>&1 && command -v php >/dev/null 2>&1; then
+  PF=$(mktemp -d)
+  if g show "$DEST:composer.lock" > "$PF/composer.lock" 2>/dev/null && g show "$DEST:composer.json" > "$PF/composer.json" 2>/dev/null; then
+    step "Checking that this server's PHP can run the new packages"
+    PHPCHECK=$(cd "$PF" && COMPOSER_HOME="$PF/home" COMPOSER_ALLOW_SUPERUSER=1 composer check-platform-reqs --lock --no-dev --format=json 2>/dev/null || true)
+    SUMMARY=$(printf '%s' "$PHPCHECK" | php -r '$j = json_decode(stream_get_contents(STDIN), true); if (!is_array($j)) exit(0); $n = 0; foreach ($j as $r) { $st = $r["status"] ?? ""; if ($st !== "failed" && $st !== "missing") continue; if (++$n > 8) break; $name = $r["name"] ?? "?"; $c = $r["failed_requirement"]["constraint"] ?? ""; $src = $r["failed_requirement"]["source"] ?? "the app"; echo ($name === "php" ? "PHP " . $c . " is required by " . $src . " (this server has PHP " . PHP_VERSION . ")" : $name . " " . $c . " is required by " . $src . " but is " . $st) . PHP_EOL; }' 2>/dev/null || true)
+    rm -rf "$PF"
+    if [ -n "$SUMMARY" ]; then
+      NEED=$(printf '%s' "$PHPCHECK" | php -r '$j = json_decode(stream_get_contents(STDIN), true); foreach ((array)$j as $r) if (($r["name"] ?? "") === "php" && ($r["status"] ?? "") === "failed" && preg_match("/([0-9]+[.][0-9]+)/", $r["failed_requirement"]["constraint"] ?? "", $m)) { echo $m[1]; break; }' 2>/dev/null || true)
+      HAVE=$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;' 2>/dev/null || true)
+      echo "!! The new code needs more than this server has. NOTHING was changed: the app is still running the old version."
+      printf '%s\\n' "$SUMMARY" | sed 's/^/   - /'
+      echo
+      echo "   Fix it in one of two ways, then re-deploy:"
+      echo "   1) On the server: install the PHP version the app needs (a button appears below this log)."
+      echo "   2) In your code: add  \\"config\\": { \\"platform\\": { \\"php\\": \\"\${HAVE:-8.3}.0\\" } }  to composer.json, run  composer update  on your computer"
+      echo "      and commit the new composer.lock, so it only locks packages that work on this server's PHP."
+      echo "@@HINT php:\${NEED:-}"
+      exit 1
+    fi
+    echo "PHP $(php -r 'echo PHP_VERSION;') can run the new packages"
+  else rm -rf "$PF"; fi
+fi
+`;
+
 function redeployScript(c) {
   const ref = cleanRef(c.ref) || cleanRef(c.branch);
   if (!ref) throw new Error('Choose the branch to deploy');
   const flag = (b) => (b ? 1 : 0);
   return `${PRELUDE(c)}
 T=${shq(ref)}
-MAINT=${flag(c.maintenance)}; COMPOSER=${flag(c.composer)}; NODEBUILD=${flag(c.npm)}; MIGRATE=${flag(c.migrate)}; RECACHE=${flag(c.recache)}; DISCARD=${flag(c.discard)}; NODEV=${flag(c.noDev !== false)}
+MAINT=${flag(c.maintenance)}; COMPOSER=${flag(c.composer)}; NODEBUILD=${flag(c.npm)}; MIGRATE=${flag(c.migrate)}; RECACHE=${flag(c.recache)}; DISCARD=${flag(c.discard)}; RESUME=${flag(c.resume)}; NODEV=${flag(c.noDev !== false)}
 FPM_UNIT=${shq(c.fpmUnit || 'php-fpm.service')}
 HEALTH_HOST=${shq(HOST_RE.test(c.healthHost || '') ? c.healthHost : '')}
 DOWN_BY_US=0; CODE_CHANGED=0; FROM=""
@@ -99,14 +125,17 @@ if [ "$MEM" -lt 1800 ] && [ "$SWAP" -lt 256 ]; then
   echo "Note: this server has only \${MEM} MB of memory and no swap. composer or npm can run out of memory and freeze it. Add swap first (Deploy page, 'Memory') if the next steps hang."
 fi
 
-if [ "$MAINT" = 1 ]; then
-  if [ -f storage/framework/down ]; then echo "(already in maintenance mode: it stays that way until you go live)"
-  else step "Maintenance mode on"; art down --retry=60; DOWN_BY_US=1; fi
-fi
-
 step "Fetching from origin"
 g fetch --prune --tags origin || { echo "!! git fetch failed. If the repository is private, the user '$GIT_USER' needs credentials for it (deploy key or token)."; exit 1; }
 resolve_target
+if [ "$KIND" = branch ]; then DEST="origin/$T"; else DEST="$T"; fi
+${PREFLIGHT}
+if [ "$MAINT" = 1 ]; then
+  if [ -f storage/framework/down ]; then
+    if [ "$RESUME" = 1 ]; then echo "(the previous re-deploy stopped and left the app in maintenance mode: it goes live again when this one succeeds)"; DOWN_BY_US=1
+    else echo "(already in maintenance mode: it stays that way until you go live)"; fi
+  else step "Maintenance mode on"; art down --retry=60; DOWN_BY_US=1; fi
+fi
 case "$KIND" in
   branch)
     CUR=$(g rev-parse --abbrev-ref HEAD)

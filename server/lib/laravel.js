@@ -218,6 +218,7 @@ class LaravelManager {
     const env = info.env.appEnv;
     const script = redeployLib.redeployScript({
       ...ctx, ref, branch, maintenance: opts.maintenance !== false, composer: opts.composer !== false, npm: !!opts.npm, migrate: !!opts.migrate, discard: !!opts.discard,
+      resume: !!info.maintenance && !!app.redeploys && app.redeploys[0] && app.redeploys[0].status === 'failed',
       noDev: !['local', 'testing', 'development'].includes(String(env || '').toLowerCase()), recache: !!info.configCached, healthHost: sites,
     });
     await host.connect();
@@ -229,7 +230,7 @@ class LaravelManager {
     const done = (r) => {
       this.redeployBusy.delete(app.id);
       const m = (r && r.markers) || {};
-      rec.from = m.FROM || null; rec.to = m.TO || null; rec.kind = m.KIND || null; rec.health = m.HEALTH ? Number(m.HEALTH) : null;
+      rec.from = m.FROM || null; rec.to = m.TO || null; rec.kind = m.KIND || null; rec.health = m.HEALTH ? Number(m.HEALTH) : null; rec.hint = m.HINT || null;
       rec.status = r && r.code === 0 && m.STATE === 'ok' ? 'ok' : 'failed';
       if (rec.status === 'ok' && (m.KIND === 'branch')) app.branch = rec.ref;
       this.inspections.delete(app.id);
@@ -237,6 +238,12 @@ class LaravelManager {
     };
     Promise.resolve().then(() => this.runner.run({ id, host, script, timeout: 40 * 60 * 1000 })).then(done, () => done({ code: 1, markers: {} }));
     return { id, record: rec };
+  }
+
+  /** The re-deploy record a live job id belongs to (so the log viewer can show its result and any hint). */
+  redeployRecord(id) {
+    for (const a of this.apps) { const r = (a.redeploys || []).find((x) => x.id === id); if (r) return r; }
+    return null;
   }
 
   // ------------------------------------------------------------------ logs
