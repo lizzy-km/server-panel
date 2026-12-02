@@ -57,7 +57,22 @@ class Auth {
     return this.setupToken;
   }
 
-  publicUser(u) { return { id: u.id, username: u.username, role: u.role, created: u.created, totp: !!(u.totp && u.totp.enabled) }; }
+  publicUser(u) {
+    const now = Date.now();
+    const sessions = Object.values(this.store.data.sessions).filter((s) => s.userId === u.id && s.expires > now).length;
+    return { id: u.id, username: u.username, role: u.role, created: u.created, totp: !!(u.totp && u.totp.enabled), lastLogin: u.lastLogin || null, sessions };
+  }
+
+  /** Change an account's role. The last admin cannot be demoted. */
+  setRole(id, role) {
+    if (!['admin', 'viewer'].includes(role)) throw httpError(400, 'Invalid role');
+    const u = this.users.find((x) => x.id === id);
+    if (!u) throw httpError(404, 'User not found');
+    if (u.role === 'admin' && role !== 'admin' && this.users.filter((x) => x.role === 'admin').length === 1) throw httpError(400, 'Cannot demote the last admin');
+    u.role = role;
+    this.store.save();
+    return u;
+  }
 
   createUser(username, password, role = 'viewer') {
     if (!USERNAME_RE.test(username || '')) throw httpError(400, 'Username must be 2-32 chars: letters, digits, . _ -');
@@ -177,6 +192,8 @@ class Auth {
   disableTotp(u) { u.totp = undefined; delete u.totp; this.store.save(); }
 
   createSession(userId) {
+    const owner = this.users.find((x) => x.id === userId);
+    if (owner) owner.lastLogin = new Date().toISOString(); // every new session counts as a sign-in (the first admin's setup too)
     const token = crypto.randomBytes(32).toString('base64url');
     this.store.data.sessions[sha(token)] = { userId, expires: Date.now() + this.ttl };
     this.prune();
