@@ -163,6 +163,19 @@ test('remote monitoring: system info, metrics, processes, ports', { skip }, asyn
   if (ports.json.available) assert.ok(ports.json.list.some((p) => p.local.endsWith(':' + sshd.port)));
 });
 
+test('remote exec remembers cd over SSH too (and quotes odd folder names safely)', { skip }, async () => {
+  const start = await call('POST', '/api/exec', { command: 'pwd' });
+  assert.ok(start.json.cwd.startsWith('/'), JSON.stringify(start.json));
+  const moved = await call('POST', '/api/exec', { command: 'mkdir -p "/tmp/it\'s a dir" && cd "/tmp/it\'s a dir" && echo here', cwd: start.json.cwd });
+  assert.equal(moved.json.output.trim(), 'here'); assert.equal(moved.json.cwd, "/tmp/it's a dir");
+  const next = await call('POST', '/api/exec', { command: 'pwd; exit 6', cwd: moved.json.cwd });
+  assert.equal(next.json.output.trim(), "/tmp/it's a dir"); assert.equal(next.json.code, 6);
+  assert.ok(!/PANELPWD/.test(JSON.stringify(next.json)));
+  const gone = await call('POST', '/api/exec', { command: 'pwd', cwd: '/no/such/dir' });
+  assert.equal(gone.json.code, 0); assert.notEqual(gone.json.cwd, '/no/such/dir');
+  await call('POST', '/api/exec', { command: 'rmdir "/tmp/it\'s a dir"' });
+});
+
 test('remote exec, audit trail records which server', { skip }, async () => {
   const r = await call('POST', '/api/exec', { command: 'echo "$USER-ok"; echo err >&2; exit 4' });
   assert.equal(r.json.code, 4);

@@ -705,7 +705,7 @@ function pageServices() {
     try { await api('/api/services/action', { method: 'POST', body: { unit, action } }); toast(`${action} ${unit}: ok`); load(); } catch (e) { fail(e); }
   }
   async function showLogs(unit) {
-    try { const r = await api('/api/logs/journal?lines=150&unit=' + encodeURIComponent(unit)); modal(`Recent log of ${unit}`, h('pre', { class: 'out', style: { maxHeight: '60vh', overflow: 'auto' } }, r.output || '(nothing logged)'), { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] }); } catch (e) { fail(e); }
+    try { const r = await api('/api/logs/journal?lines=150&unit=' + encodeURIComponent(unit)); modal(`Recent log of ${unit}`, h('pre', { class: 'out', style: { maxHeight: '60vh', overflow: 'auto' } }, r.output || '(nothing logged)'), { wide: true, actions: [{ label: 'Open in Logs', onclick: (c) => { c(); try { sessionStorage.setItem('logs.unit', unit.replace(/\.service$/, '')); } catch { /* ignore */ } location.hash = '#/logs'; } }, { label: 'Close', onclick: (c) => c() }] }); } catch (e) { fail(e); }
   }
   async function showStatus(unit) {
     try { const r = await api('/api/services/status?unit=' + encodeURIComponent(unit)); modal(unit, h('pre', { class: 'out' }, r.output), { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] }); } catch (e) { fail(e); }
@@ -1719,22 +1719,26 @@ function sessionStoragePut(k, v) { try { sessionStorage.setItem(k, v); } catch {
 function pageLogs() {
   const view = h('div', { class: 'logview', tabindex: 0, role: 'log', 'aria-label': 'Log output' }, h('div', { class: 'll muted' }, 'Select a log source…'));
   const status = h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '8px 2px' } }, '');
-  let source = 'journal'; let level = ''; let journalOk = true; let lastText = '';
+  let prefs = {}; try { prefs = JSON.parse(sessionStorage.getItem('panel-logprefs') || '{}'); } catch { prefs = {}; }
+  let source = prefs.source || 'journal'; let level = prefs.level || ''; let journalOk = true; let lastText = ''; let since = prefs.since || '';
+  const savePrefs = () => { try { sessionStorage.setItem('panel-logprefs', JSON.stringify({ source, level, since, lines: lines.value, wrap: !wrap.checked })); } catch { /* ignore */ } };
   const seg = (name, items, get, set) => {
     const el = h('div', { class: 'seg', role: 'group', 'aria-label': name });
     const draw = () => el.replaceChildren(...(typeof items === 'function' ? items() : items).map(([v, l, off]) => h('button', { class: get() === v ? 'active' : '', disabled: !!off, 'aria-pressed': String(get() === v), onclick: () => { set(v); draw(); sync(); load(); } }, l)));
     draw(); el.redraw = draw; return el;
   };
-  const sourceSeg = seg('Source', () => [['journal', 'System journal', !journalOk], ['file', 'Log files']], () => source, (v) => { source = v; });
-  const levelSeg = seg('Level', [['', 'All'], ['info', 'Info+'], ['warning', 'Warnings+'], ['err', 'Errors']], () => level, (v) => { level = v; });
+  const sourceSeg = seg('Source', () => [['journal', 'System journal', !journalOk], ['file', 'Log files']], () => source, (v) => { source = v; savePrefs(); });
+  const levelSeg = seg('Level', [['', 'All'], ['info', 'Info+'], ['warning', 'Warnings+'], ['err', 'Errors']], () => level, (v) => { level = v; savePrefs(); });
+  const sinceSel = h('select', { class: 'hidden', 'aria-label': 'Time range', onchange: () => { since = sinceSel.value; savePrefs(); load(); } }, [['', 'Any time'], ['1h', 'Last hour'], ['24h', 'Last 24 hours'], ['7d', 'Last 7 days']].map(([v, l]) => h('option', { value: v, selected: v === since }, l)));
+  const wrap = h('input', { type: 'checkbox', class: 'switch', id: 'log-wrap', 'aria-label': 'Wrap long lines', checked: prefs.wrap !== true, onchange: () => { view.classList.toggle('nowrap', !wrap.checked); savePrefs(); } });
   const fileSel = h('select', { class: 'hidden', 'aria-label': 'Log file', onchange: () => load() });
   const unit = h('input', { placeholder: 'Service, e.g. nginx', 'aria-label': 'Service', style: { width: '180px' }, onchange: () => load() });
-  const lines = h('select', { 'aria-label': 'How many lines', onchange: () => load() }, [200, 500, 1000, 3000].map((n) => h('option', { value: n }, `${n} lines`)));
+  const lines = h('select', { 'aria-label': 'How many lines', onchange: () => { savePrefs(); load(); } }, [200, 500, 1000, 3000].map((n) => h('option', { value: n, selected: String(n) === String(prefs.lines || 200) }, `${n} lines`)));
   const filter = h('input', { class: 'grow', placeholder: 'Search in the log…', 'aria-label': 'Search', oninput: () => { clearTimeout(filter.t); filter.t = setTimeout(load, 350); } });
   const follow = h('input', { type: 'checkbox', class: 'switch', id: 'log-follow', 'aria-label': 'Follow new lines' });
   function sync() {
     const j = source === 'journal';
-    fileSel.classList.toggle('hidden', j); unit.classList.toggle('hidden', !j); levelSeg.classList.toggle('hidden', !j);
+    fileSel.classList.toggle('hidden', j); unit.classList.toggle('hidden', !j); levelSeg.classList.toggle('hidden', !j); sinceSel.classList.toggle('hidden', !j);
   }
 
   // one line: dim time/host, coloured level, the service name picked out, search matches highlighted
@@ -1747,7 +1751,7 @@ function pageLogs() {
   const levelOf = (line) => (/\b(emerg|alert|crit(ical)?|err(or)?|fatal|panic|fail(ed|ure)?)\b/i.test(line) || /" 5\d\d /.test(line) ? 'err' : /\bwarn(ing)?\b/i.test(line) || /" 4\d\d /.test(line) ? 'warn' : '');
   function lineNode(line, q) {
     const lvl = levelOf(line);
-    const m = /^([A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d) (\S+) (.*)$/.exec(line); // journal / syslog: "Dec 01 05:00:12 host unit[123]: message"
+    const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)|[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d) (\S+) (.*)$/.exec(line); // journal (ISO time) or syslog: "Dec 01 05:00:12 host unit[123]: message"
     if (!m) return h('div', { class: 'll ' + lvl }, ...hl(line, q));
     const u = /^([^\s:]+?(?:\[\d+\])?):\s?(.*)$/.exec(m[3]);
     return h('div', { class: 'll ' + lvl }, h('span', { class: 't' }, ...hl(`${m[1]} ${m[2]} `, q)), u ? [h('span', { class: 'u' }, ...hl(u[1], q)), ': ', ...hl(u[2], q)] : hl(m[3], q));
@@ -1756,7 +1760,7 @@ function pageLogs() {
   async function load() {
     try {
       let r;
-      if (source === 'journal') r = await api(`/api/logs/journal?lines=${lines.value}&unit=${encodeURIComponent(unit.value)}&priority=${level}&q=${encodeURIComponent(filter.value)}`);
+      if (source === 'journal') r = await api(`/api/logs/journal?lines=${lines.value}&unit=${encodeURIComponent(unit.value)}&priority=${level}&since=${since}&q=${encodeURIComponent(filter.value)}`);
       else { if (!fileSel.value) return; r = await api(`/api/logs/file?path=${encodeURIComponent(fileSel.value)}&lines=${lines.value}&q=${encodeURIComponent(filter.value)}`); }
       const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
       lastText = r.output || '';
@@ -1772,6 +1776,8 @@ function pageLogs() {
       fileSel.replaceChildren(...s.files.map((f) => h('option', { value: f.path }, `${f.path} (${fmt.bytes(f.size)})`)));
       journalOk = !!s.journal;
       if (!journalOk) source = 'file';
+      // coming from the Services page ("Open in Logs"): that service, in the journal
+      try { const pre = sessionStorage.getItem('logs.unit'); if (pre) { sessionStorage.removeItem('logs.unit'); unit.value = pre; source = 'journal'; if (!journalOk) { source = 'file'; } } } catch { /* ignore */ }
       sourceSeg.redraw();
       sync(); load();
     } catch (e) { fail(e); }
@@ -1779,9 +1785,11 @@ function pageLogs() {
   poll(() => (follow.checked ? load() : null), 3000);
   const copy = h('button', { cmd: 'panel: copies the text shown below', onclick: async () => { try { await navigator.clipboard.writeText(lastText); toast('Copied'); } catch { toast('Select the text and press Ctrl+C', true); } } }, 'Copy');
   const refresh = h('button', { cmd: 'journalctl -u <service> -n <lines> --no-pager [-p <level>]\ntail -c 2097152 <log file>   # whichever source is selected', onclick: () => load() }, 'Refresh');
-  return h('div', {}, pageHeader('Logs', `Journal and log files on ${(currentServer() || {}).name || 'this server'}`, copy, refresh),
-    h('div', { class: 'toolbar' }, sourceSeg, fileSel, unit, levelSeg),
-    h('div', { class: 'toolbar', style: { marginBottom: '0' } }, filter, lines, h('label', { class: 'row', for: 'log-follow', style: { gap: '6px' } }, follow, 'Follow')),
+  const download = h('button', { cmd: 'panel: saves the text shown below as a .txt file on this computer', onclick: () => { const a = h('a', { href: URL.createObjectURL(new Blob([lastText], { type: 'text/plain' })), download: `log-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt` }); document.body.append(a); a.click(); a.remove(); } }, 'Download');
+  view.classList.toggle('nowrap', !wrap.checked);
+  return h('div', {}, pageHeader('Logs', `Journal and log files on ${(currentServer() || {}).name || 'this server'}`, copy, download, refresh),
+    h('div', { class: 'toolbar' }, sourceSeg, fileSel, unit, levelSeg, sinceSel),
+    h('div', { class: 'toolbar', style: { marginBottom: '0' } }, filter, lines, h('label', { class: 'row', for: 'log-wrap', style: { gap: '6px' } }, wrap, 'Wrap'), h('label', { class: 'row', for: 'log-follow', style: { gap: '6px' } }, follow, 'Follow')),
     status, view);
 }
 
@@ -1896,33 +1904,72 @@ function pageCron() {
 }
 
 // ---------------------------------------------------------------- terminal
+/** Terminal sessions are kept per server while the page is open, so leaving the page and coming back does not lose the output or the folder. */
+const termSessions = {};
+const TERM_QUICK = [['Disk', 'df -h'], ['Memory', 'free -h'], ['Load', 'uptime'], ['Listening ports', 'ss -tlnp'], ['Top memory', 'ps aux --sort=-%mem | head -n 12'], ['Docker', 'docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"']];
+const TERM_DANGER = /(\brm\s+-[a-zA-Z]*[rRf][a-zA-Z]*(\s+-\S+)*(\s+\S+)*?\s+(\/\*?|~\/?\*?|\*|\$HOME\/?)(\s|$)|\bmkfs(\.\w+)?\b|\bdd\b[^|;]*\bof=\/dev\/|:\s*\(\s*\)\s*\{|(^|[;&|]\s*|\bsudo\s+)(shutdown|reboot|poweroff|halt)\b|\bsystemctl\s+(reboot|poweroff|halt)\b|>\s*\/dev\/(sd|nvme|xvd)|\bchmod\s+-R\s+7?77\s+\/(\s|$)|\bchown\s+-R\b[^|;]*\s\/(\s|$))/;
 function pageTerminal() {
-  const out = h('div', { class: 'terminal-out', style: { minHeight: '40vh' }, tabindex: 0 });
-  const input = h('input', { class: 'grow mono', placeholder: state.features.exec ? 'Run a command (non-interactive, 30 s timeout)…' : 'Command execution is disabled on this server', disabled: !state.features.exec, autocomplete: 'off', spellcheck: false });
+  const sv = currentServer() || {};
+  const sess = termSessions[sv.id || 'local'] || (termSessions[sv.id || 'local'] = { blocks: [], cwd: '' });
+  const execOn = !!state.features.exec;
+  const out = h('div', { class: 'terminal-out tsession', style: { minHeight: '40vh' }, tabindex: 0, role: 'log', 'aria-label': 'Command output' });
+  const prompt = h('span', { class: 'mono muted', style: { whiteSpace: 'nowrap', maxWidth: '45vw', overflow: 'hidden', textOverflow: 'ellipsis' } }, '$');
+  const input = h('input', { class: 'mono', style: { flex: '1 1 240px', minWidth: '0' }, placeholder: execOn ? 'Run a command…  (↑ ↓ for history)' : 'Command execution is disabled on this server', disabled: !execOn, autocomplete: 'off', spellcheck: false, 'aria-label': 'Command' });
+  const timeout = h('select', { 'aria-label': 'Time limit', title: 'The command is stopped after this long' }, [[30, '30 s'], [60, '1 min'], [120, '2 min']].map(([v, l]) => h('option', { value: v }, l)));
   try { const pre = sessionStorage.getItem('cheat.prefill'); if (pre) { input.value = pre; sessionStorage.removeItem('cheat.prefill'); } } catch { /* ignore */ }
-  const history = JSON.parse(sessionStorageGet('panel-hist') || '[]');
+  let history = []; try { history = JSON.parse(sessionStorageGet('panel-hist') || '[]'); } catch { history = []; }
   let hi = history.length;
-  const line = (cls, text) => out.append(h('div', { class: cls }, text));
-  async function runIt() {
-    const cmd = input.value.trim();
-    if (!cmd) return;
-    history.push(cmd); hi = history.length; sessionStoragePut('panel-hist', JSON.stringify(history.slice(-100)));
-    input.value = ''; line('cmd', `$ ${cmd}`); input.disabled = true;
+  const showCwd = () => { prompt.textContent = sess.cwd ? `${sess.cwd.length > 34 ? '…' + sess.cwd.slice(-33) : sess.cwd} $` : '$'; prompt.title = sess.cwd || 'Each command starts where the last one ended (cd works)'; };
+
+  const LIMIT = 60;
+  function blockNode(bk) {
+    const lines = bk.output ? bk.output.replace(/\n$/, '').split('\n') : [];
+    const body = h('pre', { class: 'tout' });
+    const full = lines.join('\n');
+    const showAll = () => { body.textContent = full; more.classList.add('hidden'); };
+    const more = h('button', { class: 'sm hidden', onclick: showAll }, `Show all ${lines.length} lines`);
+    if (lines.length > LIMIT + 20) { body.textContent = lines.slice(0, LIMIT).join('\n'); more.classList.remove('hidden'); more.textContent = `Show all ${lines.length} lines (${lines.length - LIMIT} hidden)`; } else body.textContent = full;
+    if (!lines.length && !bk.pending) body.classList.add('hidden');
+    const meta = bk.pending ? h('span', { class: 'muted' }, 'running…')
+      : bk.error ? h('span', { class: 'badge bad' }, 'could not run')
+        : h('span', {}, h('span', { class: 'badge ' + (bk.timedOut ? 'warn' : bk.code === 0 ? 'ok' : 'bad') }, bk.timedOut ? 'timed out' : `exit ${bk.code ?? bk.signal ?? '?'}`), h('span', { class: 'muted' }, ` ${bk.ms} ms${bk.truncated ? ' · output truncated' : ''}`));
+    const copyBtn = h('button', { class: 'sm', title: 'Copy the output', 'aria-label': 'Copy the output', onclick: async () => { try { await navigator.clipboard.writeText(full); toast('Copied'); } catch { toast('Select the text and press Ctrl+C', true); } } }, 'Copy');
+    const again = h('button', { class: 'sm', title: 'Put this command back in the input', onclick: () => { input.value = bk.cmd; input.focus(); } }, 'Again');
+    return h('div', { class: 'tblock' + (bk.error ? ' err' : '') },
+      h('div', { class: 'thead' }, h('span', { class: 'tcmd mono' }, h('span', { class: 'muted' }, `${bk.cwd ? bk.cwd + ' ' : ''}$ `), bk.cmd), h('span', { class: 'row', style: { gap: '4px', flexWrap: 'nowrap' } }, bk.pending ? null : [copyBtn, again])),
+      body, more, h('div', { class: 'tmeta' }, meta));
+  }
+  const redraw = () => { out.replaceChildren(...(sess.blocks.length ? sess.blocks.map(blockNode) : [h('div', { class: 'meta muted', style: { padding: '6px 2px' } }, 'Each command runs in its own bash (no TTY: no vim or top), but `cd` is remembered. Every command is recorded in the audit log.')])); out.scrollTop = out.scrollHeight; };
+
+  async function runIt(text) {
+    const cmd = String(text !== undefined ? text : input.value).trim();
+    if (!cmd || !execOn) return;
+    if (cmd === 'clear') { sess.blocks = []; input.value = ''; redraw(); return; }
+    if (TERM_DANGER.test(cmd) && !(await confirmDialog('Run this command?', `This looks destructive:\n${cmd}\n\nIt runs immediately on ${sv.name || 'this server'} and cannot be undone.`, 'Run it'))) return;
+    history = [...history.filter((x) => x !== cmd), cmd].slice(-100); hi = history.length; sessionStoragePut('panel-hist', JSON.stringify(history));
+    input.value = ''; input.disabled = true;
+    const bk = { cmd, cwd: sess.cwd, output: '', pending: true };
+    sess.blocks.push(bk); if (sess.blocks.length > 60) sess.blocks.shift(); redraw();
     try {
-      const r = await api('/api/exec', { method: 'POST', body: { command: cmd } });
-      if (r.output) line('', r.output.replace(/\n$/, ''));
-      line('meta', `exit ${r.code ?? r.signal ?? '?'} · ${r.ms} ms${r.timedOut ? ' · TIMED OUT' : ''}${r.truncated ? ' · output truncated' : ''}`);
-    } catch (e) { line('err', e.message); }
-    input.disabled = false; input.focus(); out.scrollTop = out.scrollHeight;
+      const r = await api('/api/exec', { method: 'POST', body: { command: cmd, cwd: sess.cwd || undefined, timeoutMs: Number(timeout.value) * 1000 } });
+      Object.assign(bk, { pending: false, output: r.output || '', code: r.code, signal: r.signal, ms: r.ms, timedOut: !!r.timedOut, truncated: !!r.truncated });
+      if (r.cwd) sess.cwd = r.cwd;
+    } catch (e) { Object.assign(bk, { pending: false, error: true, output: e.message }); }
+    showCwd(); redraw(); input.disabled = false; input.focus();
   }
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') runIt();
     else if (e.key === 'ArrowUp' && history.length) { hi = Math.max(0, hi - 1); input.value = history[hi]; e.preventDefault(); }
     else if (e.key === 'ArrowDown') { hi = Math.min(history.length, hi + 1); input.value = history[hi] || ''; e.preventDefault(); }
   });
-  line('meta', 'Each command runs in a fresh bash process (no TTY). Every command is recorded in the audit log.');
-  return h('div', {}, pageHeader('Terminal', `One-shot command runner on ${(currentServer() || {}).name || ''}`, h('button', { cmd: 'panel: clears the output below', onclick: () => out.replaceChildren() }, 'Clear')),
-    out, h('div', { class: 'row grow', style: { marginTop: '10px' } }, h('span', { class: 'mono muted' }, '$'), input, h('button', { class: 'primary', cmd: 'bash -c "<what you typed>"   # exactly your text, nothing added', onclick: runIt }, 'Run')));
+  const histSel = h('select', { 'aria-label': 'History', onchange: () => { if (histSel.value) { input.value = history[Number(histSel.value) - 1]; input.focus(); } histSel.value = ''; } }, h('option', { value: '' }, 'History…'), ...[...history].reverse().slice(0, 30).map((c, i) => h('option', { value: history.length - i }, c.length > 60 ? c.slice(0, 58) + '…' : c)));
+  const quick = h('div', { class: 'pills', style: { margin: '0 0 10px' }, role: 'group', 'aria-label': 'Quick commands' }, TERM_QUICK.map(([label, c]) => h('button', { class: 'pill', title: c, disabled: !execOn, cmd: c, onclick: () => runIt(c) }, label)));
+  const copyAll = h('button', { cmd: 'panel: copies everything shown below', onclick: async () => { const t = sess.blocks.map((b) => `${b.cwd ? b.cwd + ' ' : ''}$ ${b.cmd}\n${b.output || ''}`).join('\n'); try { await navigator.clipboard.writeText(t); toast('Copied'); } catch { toast('Select the text and press Ctrl+C', true); } } }, 'Copy all');
+  showCwd(); redraw();
+  return h('div', {}, pageHeader('Terminal', `Command runner on ${sv.name || 'this server'}`, copyAll, h('button', { cmd: 'panel: clears the output below', onclick: () => { sess.blocks = []; redraw(); } }, 'Clear')),
+    execOn ? null : h('div', { class: 'alert warn', style: { marginBottom: '10px' } }, 'Command execution is turned off on this panel (PANEL_ENABLE_EXEC=false), so commands cannot be run here.'),
+    quick, out,
+    h('div', { class: 'row termbar', style: { marginTop: '10px', flexWrap: 'wrap' } }, prompt, input, h('button', { class: 'primary', disabled: !execOn, cmd: 'bash -c "<what you typed>"   # exactly your text, in the folder the last command ended in', onclick: () => runIt() }, 'Run'), timeout, histSel));
 }
 
 // ---------------------------------------------------------------- servers (SSH targets)

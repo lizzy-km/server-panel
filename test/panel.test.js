@@ -157,6 +157,23 @@ test('exec runs commands, records them in the audit log, and enforces timeouts',
   assert.ok(audit.json.entries.some((e) => e.action === 'exec' && /echo hi/.test(e.detail)));
 });
 
+test('exec remembers cd: it reports where the command ended and starts there next time', async () => {
+  const first = await call('POST', '/api/exec', { command: 'pwd' });
+  assert.ok(first.json.cwd && first.json.cwd.startsWith('/'), 'the starting folder is reported');
+  assert.equal(first.json.output.trim(), first.json.cwd);
+  const moved = await call('POST', '/api/exec', { command: 'cd /usr/bin && echo moved', cwd: '/' });
+  assert.equal(moved.json.output.trim(), 'moved'); assert.equal(moved.json.cwd, '/usr/bin');
+  const next = await call('POST', '/api/exec', { command: 'pwd; echo "x"; exit 5', cwd: moved.json.cwd });
+  assert.equal(next.json.code, 5, 'the exit code is the command\'s'); assert.equal(next.json.output.trim(), '/usr/bin\nx');
+  assert.ok(!/PANELPWD/.test(JSON.stringify(next.json)), 'the marker never reaches the page');
+  const gone = await call('POST', '/api/exec', { command: 'pwd', cwd: '/no/such/folder' });
+  assert.equal(gone.json.code, 0); assert.ok(gone.json.cwd.startsWith('/') && gone.json.cwd !== '/no/such/folder', 'a vanished folder falls back to home');
+  const bad = await call('POST', '/api/exec', { command: 'pwd', cwd: 'relative; rm -rf x' });
+  assert.equal(bad.status, 200); assert.ok(bad.json.cwd.startsWith('/'), 'a non-absolute folder is ignored');
+  const audit = await call('GET', '/api/audit');
+  assert.ok(audit.json.entries.some((e) => e.action === 'exec' && /\[\/usr\/bin\] pwd/.test(e.detail)), 'the folder is recorded with the command');
+});
+
 test('service / docker inputs are validated before reaching a shell-out', async () => {
   assert.equal((await call('POST', '/api/services/action', { unit: 'x; reboot', action: 'start' })).status, 400);
   assert.equal((await call('POST', '/api/services/action', { unit: 'ssh.service', action: 'poweroff' })).status, 400);

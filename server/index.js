@@ -494,7 +494,7 @@ function createApp(overrides = {}) {
   scoped('GET', '/api/logs/sources', 'admin', async (ctx) => ctx.srv.logs.sources());
   scoped('GET', '/api/logs/file', 'admin', async (ctx) => ctx.srv.logs.file(q(ctx, 'path'), q(ctx, 'lines', 300), q(ctx, 'q')));
   scoped('GET', '/api/logs/journal', 'admin', async (ctx) => ctx.srv.logs.journal({
-    unit: q(ctx, 'unit'), lines: q(ctx, 'lines', 300), priority: q(ctx, 'priority'), q: q(ctx, 'q'),
+    unit: q(ctx, 'unit'), lines: q(ctx, 'lines', 300), priority: q(ctx, 'priority'), q: q(ctx, 'q'), since: q(ctx, 'since'),
   }));
 
   // --- cron ---
@@ -511,9 +511,10 @@ function createApp(overrides = {}) {
     if (!config.enableExec) throw httpError(403, 'Command execution is disabled (PANEL_ENABLE_EXEC=false)');
     const b = await readJson(ctx.req);
     if (typeof b.command !== 'string' || !b.command.trim() || b.command.length > 10000) throw httpError(400, 'Invalid command');
-    note(ctx, 'exec', b.command.slice(0, 500));
-    const cwd = b.cwd ? await ctx.srv.files.resolve(b.cwd).catch(() => undefined) : undefined;
-    return ctx.srv.host.runShell(b.command, { timeoutMs: b.timeoutMs, cwd });
+    // an absolute folder (where the previous command ended): the Terminal remembers `cd`. A shell is a shell: it is not confined to the file manager root.
+    const cwd = typeof b.cwd === 'string' && /^\/[^\0\r\n]{0,500}$/.test(b.cwd) ? b.cwd : undefined;
+    note(ctx, 'exec', `${cwd ? `[${cwd}] ` : ''}${b.command.slice(0, 500)}`);
+    return ctx.srv.host.runShell(b.command, { timeoutMs: b.timeoutMs, cwd, trackCwd: true });
   });
 
 

@@ -126,8 +126,14 @@ class LocalHost extends BaseHost {
     });
   }
 
-  runShell(command, { timeoutMs = 30000, cwd } = {}) {
+  runShell(command, { timeoutMs = 30000, cwd, trackCwd = false } = {}) {
     const limit = Math.min(Math.max(Number(timeoutMs) || 30000, 1000), 120000);
+    if (trackCwd) {
+      // run where the last command left off (the home folder to begin with), and report where this one ended
+      let dir = cwd && SAFE_CWD.test(cwd) ? cwd : require('os').homedir();
+      try { if (!require('fs').statSync(dir).isDirectory()) dir = require('os').homedir(); } catch { dir = require('os').homedir(); }
+      return this.runShell(withCwdTrap(command), { timeoutMs, cwd: dir }).then((r) => { const s = splitCwd(r.output); return { ...r, output: s.output, cwd: s.cwd || dir }; });
+    }
     return new Promise((resolve) => {
       const started = Date.now();
       const p = spawn('bash', ['-c', command], { cwd, env: { ...process.env, TERM: 'dumb' }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -144,6 +150,15 @@ class LocalHost extends BaseHost {
 // ---------------------------------------------------------------------------------------------
 // SSH
 // ---------------------------------------------------------------------------------------------
+
+// A terminal that remembers `cd`: the command runs in a bash that prints its final folder when it exits.
+const CWD_MARK = '\n@@PANELPWD:';
+const withCwdTrap = (command) => `trap 'printf "\\n@@PANELPWD:%s\\n" "$PWD"' EXIT\n${command}`;
+function splitCwd(output) {
+  const i = output.lastIndexOf(CWD_MARK);
+  return i < 0 ? { output, cwd: '' } : { output: output.slice(0, i), cwd: output.slice(i + CWD_MARK.length).trim() };
+}
+const SAFE_CWD = /^\/[^\0\r\n]{0,500}$/;
 
 const sftpError = (err) => {
   const e = new Error(err && err.message ? err.message : 'SFTP error');
@@ -296,7 +311,13 @@ class SshHost extends BaseHost {
     });
   }
 
-  async runShell(command, { timeoutMs = 30000, cwd } = {}) {
+  async runShell(command, { timeoutMs = 30000, cwd, trackCwd = false } = {}) {
+    if (trackCwd) {
+      const dir = cwd && SAFE_CWD.test(cwd) ? cwd : '';
+      const r = await this.runShell(withCwdTrap(command), { timeoutMs, cwd: dir || undefined });
+      const s = splitCwd(r.output);
+      return { ...r, output: s.output, cwd: s.cwd || dir };
+    }
     const limit = Math.min(Math.max(Number(timeoutMs) || 30000, 1000), 120000);
     const started = Date.now();
     // `timeout` kills the remote process tree on expiry; the client-side deadline is a backstop.
