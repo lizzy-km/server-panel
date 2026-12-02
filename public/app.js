@@ -1135,8 +1135,22 @@ function pageDocker() {
     const user = h('input', { value: username, style: { width: '100%' }, autocomplete: 'off' });
     const secret = h('input', { type: 'password', style: { width: '100%' }, autocomplete: 'new-password' });
     const remember = h('input', { type: 'checkbox' });
-    modal('Log in to a registry', h('div', {}, presets, field('Registry', reg), field('Username', user, 'Amazon ECR uses AWS as the username; Google uses _json_key.'),
-      field('Password or access token', secret, 'Prefer an access token with read-only scope. Amazon ECR: paste the output of aws ecr get-login-password.'),
+    // pick where you are logging in: the form fills in what that registry expects and says where to get the token
+    const GUIDE = [
+      { label: 'Docker Hub', registry: '', ph: 'empty = Docker Hub', user: 'Your Docker Hub username', secret: 'An access token (hub.docker.com → Account settings → Personal access tokens). Read-only is enough to pull.' },
+      { label: 'GitHub', registry: 'ghcr.io', user: 'Your GitHub username', secret: 'A personal access token with the read:packages permission (GitHub → Settings → Developer settings).' },
+      { label: 'GitLab', registry: 'registry.gitlab.com', user: 'Your GitLab username, or the deploy token’s name', secret: 'A deploy token or personal access token with read_registry.' },
+      { label: 'Amazon ECR', registry: '', ph: '<account>.dkr.ecr.<region>.amazonaws.com', user: 'AWS', secret: 'The output of: aws ecr get-login-password --region <region>. It expires after 12 hours, so log in again when pulls start failing.' },
+      { label: 'Google', registry: '', ph: '<region>-docker.pkg.dev', user: '_json_key', secret: 'The service account’s JSON key file: paste the whole JSON.' },
+      { label: 'Quay', registry: 'quay.io', user: 'Your Quay username (or robot account name)', secret: 'An encrypted password or robot token from Quay’s account settings.' },
+    ];
+    const userHint = h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '3px' } }, 'The account name for this registry.');
+    const secretHint = h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '3px' } }, 'Prefer an access token with read-only scope over your password.');
+    const chosen = h('div', { class: 'pills', style: { marginBottom: '10px' }, role: 'group', 'aria-label': 'Registry' });
+    const pickGuide = (g) => { reg.value = g.registry; reg.placeholder = g.ph || 'empty = Docker Hub, or ghcr.io, registry.example.com:5000'; if (!user.value || GUIDE.some((x) => x.user === user.value)) user.value = ['AWS', '_json_key'].includes(g.user) ? g.user : ''; userHint.textContent = g.user; secretHint.textContent = g.secret; for (const b of chosen.children) b.classList.toggle('active', b.textContent === g.label); reg.focus(); };
+    chosen.replaceChildren(...GUIDE.map((g) => h('button', { type: 'button', class: 'pill', onclick: () => pickGuide(g) }, g.label)));
+    modal('Log in to a registry', h('div', {}, presets, h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '0 0 6px' } }, 'Where do you log in?'), chosen, field('Registry', reg), h('div', { class: 'field' }, h('label', {}, 'Username'), user, userHint),
+      h('div', { class: 'field' }, h('label', {}, 'Password or access token'), secret, secretHint),
       h('label', { class: 'row', style: { gap: '6px', alignItems: 'center' } }, remember, 'Remember in the panel (encrypted) so I can log in on other servers'),
       h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '8px' } }, 'The secret is sent to the server on stdin, never in a command line. Docker keeps it in the server user\'s ~/.docker/config.json (base64, not encrypted) unless a credential helper is installed there.')),
     { actions: [
@@ -1149,12 +1163,15 @@ function pageDocker() {
   async function loadRegistries() {
     if (!isAdmin) return;
     const [lg, sv] = await Promise.all([api('/api/registry/logins').catch(() => ({ logins: [] })), api('/api/registry/saved').catch(() => ({ saved: [] }))]);
-    rBox.replaceChildren(h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, h('h2', { style: { margin: 0 } }, `Registry logins (${lg.logins.length})`),
-      h('button', { class: 'sm', cmd: 'docker login [registry] -u <user> --password-stdin', onclick: () => loginForm() }, 'Log in…')),
+    const here = new Set(lg.logins.map((l) => `${l.registry || ''}|${l.username}`));
+    const stored = lg.logins.filter((l) => !/helper|keychain|credsStore/i.test(l.storedBy || '')).length;
+    rBox.replaceChildren(h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, h('h2', { style: { margin: 0 } }, 'Registries'),
+      h('button', { class: 'sm primary', cmd: 'docker login [registry] -u <user> --password-stdin', onclick: () => loginForm() }, 'Log in…')),
+      h('div', { class: 'strip' }, h('span', { class: 'label' }, `${lg.logins.length} login${lg.logins.length === 1 ? '' : 's'} on this server`), h('span', { class: 'muted' }, `${sv.saved.length} saved in the panel for other servers${stored ? ` · ${stored} stored in Docker’s config file (readable by that user)` : ''}`)),
       h('div', { class: 'muted', style: { fontSize: '12px', margin: '4px 0 8px' } }, 'Needed to pull or run private images. Applies to the user the panel runs Docker as on this server.'),
       dataTable({
-        columns: [{ key: 'display', label: 'Registry' }, { key: 'username', label: 'User' }, { key: 'storedBy', label: 'Stored in' }],
-        rows: lg.logins, empty: 'Not logged in to any registry (public images work without it)',
+        columns: [{ key: 'display', label: 'Registry', phone: 'title' }, { key: 'username', label: 'User' }, { key: 'storedBy', label: 'Stored in', phone: 'hide' }],
+        rows: lg.logins, empty: h('div', {}, h('p', {}, 'Not logged in to any registry.'), h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Public images (nginx, mariadb…) work without it. Log in to pull private images from Docker Hub, GitHub, GitLab, Amazon ECR and others.'), h('button', { class: 'primary', onclick: () => loginForm() }, 'Log in to a registry')),
         rowActions: (l) => h('button', { class: 'sm danger', cmd: `docker logout ${l.display === 'Docker Hub' ? '' : l.registry}`, onclick: async () => {
           if (!(await confirmDialog('Log out?', `Removes the stored login for ${l.display} on this server.`, 'Log out'))) return;
           try { await api('/api/registry/logout', { method: 'POST', body: { registry: l.registry } }); toast('Logged out'); load(); } catch (e) { fail(e); }
@@ -1162,7 +1179,8 @@ function pageDocker() {
       }),
       h('h3', { style: { margin: '16px 0 6px' } }, `Saved in the panel (${sv.saved.length})`),
       dataTable({
-        columns: [{ key: 'name', label: 'Name' }, { key: 'display', label: 'Registry' }, { key: 'username', label: 'User' }],
+        columns: [{ key: 'name', label: 'Name', phone: 'title' }, { key: 'display', label: 'Registry' }, { key: 'username', label: 'User', phone: 'hide' },
+          { key: 'here', label: 'On this server', sortable: false, render: (r) => (here.has(`${r.registry || ''}|${r.username}`) ? h('span', { class: 'badge ok' }, 'logged in') : h('span', { class: 'badge' }, 'not here')) }],
         rows: sv.saved, empty: 'Nothing saved. Tick "Remember in the panel" when logging in to reuse a login on other servers.',
         rowActions: (r) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
           h('button', { class: 'sm', cmd: `docker login ${r.registry} -u ${r.username} --password-stdin   # stored secret piped to stdin`, onclick: async () => { try { const x = await api('/api/registry/login', { method: 'POST', body: { savedId: r.id } }); toast(`Logged in to ${x.registry}`); load(); } catch (e) { fail(e); } } }, 'Log in here'),
