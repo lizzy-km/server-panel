@@ -357,6 +357,7 @@ button.star.on svg, .star.on svg { fill: #f5b301; stroke: #f5b301; }
 .logview.nowrap .ll { white-space: pre; overflow-wrap: normal; }
 
 .bad-text { color: #f87171; }
+.warn-text { color: #fbbf24; }
 
 /* Laravel log entries */
 .lvlog { display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); }
