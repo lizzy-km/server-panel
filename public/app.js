@@ -1292,38 +1292,80 @@ function pageDocker() {
   }
   let showAnon = false;
   const isAnon = (v) => /^[0-9a-f]{64}$/.test(v.name);
+  // ---- volumes: what uses them, how big they are, which ones are leftovers
+  let vData = null; let vSizes = null; let vSizesAt = 0; let vView = 'all'; let nData = null; let nView = 'all';
+  const vSearch = h('input', { class: 'grow', placeholder: 'Filter volumes…', 'aria-label': 'Filter volumes', oninput: () => drawVolumes() });
+  const vSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' }); const vStrip = h('div', { class: 'strip hidden' });
+  const nSearch = h('input', { class: 'grow', placeholder: 'Filter networks…', 'aria-label': 'Filter networks', oninput: () => drawNetworks() });
+  const nSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' }); const nStrip = h('div', { class: 'strip hidden' });
+  const chips = (names, max = 3) => (names.length ? h('span', {}, names.slice(0, max).map((n) => h('span', { class: 'badge', style: { marginRight: '4px' } }, n)), names.length > max ? h('span', { class: 'muted', title: names.join(', ') }, `+${names.length - max}`) : null) : h('span', { class: 'muted' }, 'nothing'));
   async function loadVolumes() {
-    const vr = await api('/api/docker/volumes').catch(() => ({ volumes: [] }));
-    const anon = vr.volumes.filter(isAnon).length;
-    const shown = showAnon ? vr.volumes : vr.volumes.filter((v) => !isAnon(v));
-    vBox.replaceChildren(h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, h('h2', { style: { margin: 0 } }, `Volumes (${vr.volumes.length - anon}${anon ? ` named + ${anon} anonymous` : ''})`),
-      isAdmin ? h('span', { class: 'row' }, h('button', { class: 'sm', cmd: 'docker volume create <name>', onclick: createVolume }, 'Create volume'),
-        h('button', { class: 'sm danger', cmd: 'docker volume prune -f [-a]   # -a also removes named volumes', onclick: pruneVolumes }, 'Prune unused')) : null),
-      dataTable({
-        columns: [{ key: 'name', label: 'Name' }, { key: 'driver', label: 'Driver' }, { key: 'project', label: 'Compose project', render: (v) => v.project || '' },
-          { key: 'unused', label: 'In use', render: (v) => h('span', { class: 'badge ' + (v.unused ? 'warn' : 'ok') }, v.unused ? 'unused' : 'in use') }],
-        rows: shown, empty: anon ? 'No named volumes' : 'No volumes',
-        rowActions: (v) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
-          isAdmin ? h('button', { class: 'sm', cmd: `docker volume inspect ${v.name}`, onclick: () => inspect('volume', v.name) }, 'Inspect') : null,
-          isAdmin ? h('button', { class: 'sm danger', cmd: `docker volume rm ${v.name}   # deletes its data`, onclick: async () => { if (await confirmDialog('Remove volume?', `${v.name} and all data in it.`, 'Remove')) dockerObj('volume', { action: 'rm', name: v.name }, 'Volume removed'); } }, 'Remove') : null),
-      }));
+    vData = await api('/api/docker/volumes').catch(() => ({ volumes: [] }));
+    drawVolumes();
+    // sizes come from reading every volume folder: slower, so they arrive a moment later and fill in
+    if (isAdmin && (!vSizes || Date.now() - vSizesAt > 60000)) api('/api/docker/volumes/sizes').then((r) => { vSizes = r.sizes; vSizesAt = Date.now(); drawVolumes(); }).catch(() => { vSizes = vSizes || {}; drawVolumes(); });
+  }
+  function drawVolumes() {
+    if (!vData) return;
+    const all = vData.volumes; const anon = all.filter(isAnon).length;
+    const base = showAnon ? all : all.filter((v) => !isAnon(v));
+    const kbOf = (v) => (vSizes && vSizes[v.name] ? vSizes[v.name].kb : undefined);
+    const bytesOf = (v) => (kbOf(v) == null ? 0 : kbOf(v) * 1024);
+    const unused = base.filter((v) => v.unused); const total = base.reduce((n, v) => n + bytesOf(v), 0); const unusedBytes = unused.reduce((n, v) => n + bytesOf(v), 0);
+    vStrip.className = 'strip' + (unusedBytes > 1e9 ? ' warn' : '');
+    vStrip.replaceChildren(h('span', { class: 'label' }, `${all.length - anon} volume${all.length - anon === 1 ? '' : 's'}${anon ? ` + ${anon} anonymous` : ''}`),
+      h('span', { class: 'muted' }, `${base.length - unused.length} in use · ${unused.length} not used by any container${vSizes ? ` · ${fmt.bytes(total, 1)} on disk${unusedBytes ? `, ${fmt.bytes(unusedBytes, 1)} of it in unused volumes` : ''}` : (isAdmin ? ' · measuring sizes…' : '')}`),
+      isAdmin ? h('span', { class: 'grow' }) : null,
+      isAdmin ? h('button', { class: 'sm', cmd: 'docker volume create <name>', onclick: createVolume }, 'Create volume') : null,
+      isAdmin ? h('button', { class: 'sm danger', cmd: 'docker volume prune -f [-a]   # -a also removes named volumes', onclick: pruneVolumes }, 'Prune unused') : null);
+    vSeg.replaceChildren(...[['all', 'All', base.length], ['used', 'In use', base.length - unused.length], ['unused', 'Unused', unused.length]].map(([v, label, n]) => h('button', { class: vView === v ? 'active' : '', 'aria-pressed': String(vView === v), onclick: () => { vView = v; drawVolumes(); } }, label, h('span', { class: 'cnt' }, String(n)))));
+    const q = vSearch.value.trim().toLowerCase();
+    const rows = base.filter((v) => (vView === 'all' || (vView === 'used' ? !v.unused : v.unused)) && (!q || `${v.name} ${v.project || ''} ${(v.usedBy || []).join(' ')}`.toLowerCase().includes(q)))
+      .sort((a, b) => bytesOf(b) - bytesOf(a) || a.name.localeCompare(b.name));
+    vBox.replaceChildren(h('h2', {}, 'Volumes'), vStrip, base.length ? h('div', { class: 'toolbar' }, vSeg, vSearch) : null, dataTable({
+      columns: [
+        { key: 'name', label: 'Name', phone: 'title', render: (v) => h('div', {}, h('div', { class: 'mono', style: { fontWeight: 600, overflowWrap: 'anywhere' } }, isAnon(v) ? `${v.name.slice(0, 12)}…` : v.name), v.project ? h('div', { class: 'muted', style: { fontSize: '12px' } }, `compose project ${v.project}`) : null) },
+        { key: 'usedBy', label: 'Used by', sortable: false, render: (v) => chips(v.usedBy || []) },
+        { key: 'size', label: 'Size', num: true, render: (v) => { const kb = kbOf(v); return kb == null ? h('span', { class: 'muted' }, vSizes ? '–' : '…') : h('span', {}, fmt.bytes(kb * 1024, 1), v.unused && kb * 1024 > 1e9 ? h('span', { class: 'badge warn', style: { marginLeft: '6px' }, title: 'Unused and large: a candidate for cleaning up' }, 'big') : null); } },
+        { key: 'created', label: 'Created', phone: 'hide', render: (v) => { const c = vSizes && vSizes[v.name] ? vSizes[v.name].created : ''; return c ? ago(c) : ''; } },
+        { key: 'unused', label: 'State', render: (v) => h('span', { class: 'badge ' + (v.unused ? 'warn' : 'ok') }, v.unused ? 'unused' : 'in use') },
+      ],
+      rows, empty: base.length ? 'No volume matches' : h('div', {}, h('p', {}, 'No volumes yet.'), h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Volumes hold the data of containers (databases, uploads) so it survives when a container is replaced.')),
+      rowActions: isAdmin ? (v) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+        h('button', { class: 'sm', cmd: `docker volume inspect ${v.name}`, onclick: () => inspect('volume', v.name) }, 'Inspect'),
+        h('button', { class: 'sm danger', disabled: !v.unused, title: v.unused ? '' : `In use by ${(v.usedBy || []).join(', ') || 'a container'}: remove or recreate that container first`, cmd: `docker volume rm ${v.name}   # deletes its data`,
+          onclick: async () => { const kb = kbOf(v); if (await confirmDialog('Remove this volume?', `${v.name}${kb != null ? ` (${fmt.bytes(kb * 1024, 1)})` : ''} and everything in it is deleted for good. Back it up first if you might need it.`, 'Remove')) dockerObj('volume', { action: 'rm', name: v.name }, 'Volume removed'); } }, 'Remove')) : undefined,
+    }));
     if (anon) vBox.append(h('label', { class: 'row', style: { gap: '6px', alignItems: 'center', marginTop: '10px' } },
-      h('input', { type: 'checkbox', checked: showAnon, onchange: (e) => { showAnon = e.target.checked; loadVolumes(); } }),
+      h('input', { type: 'checkbox', checked: showAnon, onchange: (e) => { showAnon = e.target.checked; drawVolumes(); } }),
       h('span', { class: 'muted' }, `Show ${anon} anonymous volume${anon === 1 ? '' : 's'} (random 64-character names, created by containers that declare a volume without naming it)`)));
   }
-  async function loadNetworks() {
-    const nr = await api('/api/docker/networks').catch(() => ({ networks: [] }));
-    nBox.replaceChildren(h('div', { class: 'row', style: { justifyContent: 'space-between', alignItems: 'center' } }, h('h2', { style: { margin: 0 } }, `Networks (${nr.networks.length})`),
-      isAdmin ? h('span', { class: 'row' }, h('button', { class: 'sm', cmd: 'docker network create <name>', onclick: createNetwork }, 'Create network'),
-        h('button', { class: 'sm danger', cmd: 'docker network prune -f   # removes networks no container uses', onclick: async () => { if (await confirmDialog('Remove unused networks?', 'Removes every network that no container is attached to.', 'Prune')) dockerObj('network', { action: 'prune' }, 'Unused networks removed'); } }, 'Prune unused')) : null),
-      dataTable({
-        columns: [{ key: 'name', label: 'Name' }, { key: 'driver', label: 'Driver' }, { key: 'subnet', label: 'Subnet' }, { key: 'containers', label: 'Containers', num: true },
-          { key: 'project', label: 'Compose project', render: (n) => n.project || '' }, { key: 'internal', label: 'Internal', render: (n) => (n.internal ? 'yes' : '') }],
-        rows: nr.networks, empty: 'No networks',
-        rowActions: (n) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
-          isAdmin ? h('button', { class: 'sm', cmd: `docker network inspect ${n.name}`, onclick: () => inspect('network', n.name) }, 'Inspect') : null,
-          isAdmin && !n.builtin ? h('button', { class: 'sm danger', cmd: `docker network rm ${n.name}`, onclick: async () => { if (await confirmDialog('Remove network?', n.name, 'Remove')) dockerObj('network', { action: 'rm', name: n.name }, 'Network removed'); } }, 'Remove') : null),
-      }));
+  // ---- networks: who is attached, which ones nothing uses
+  async function loadNetworks() { nData = await api('/api/docker/networks').catch(() => ({ networks: [] })); drawNetworks(); }
+  function drawNetworks() {
+    if (!nData) return;
+    const all = nData.networks; const custom = all.filter((n) => !n.builtin); const idle = custom.filter((n) => !n.containers);
+    nStrip.className = 'strip';
+    nStrip.replaceChildren(h('span', { class: 'label' }, `${all.length} network${all.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `${custom.length} of your own · ${idle.length} with no container attached`),
+      isAdmin ? h('span', { class: 'grow' }) : null,
+      isAdmin ? h('button', { class: 'sm', cmd: 'docker network create <name>', onclick: createNetwork }, 'Create network') : null,
+      isAdmin ? h('button', { class: 'sm danger', cmd: 'docker network prune -f   # removes networks no container uses', onclick: async () => { if (await confirmDialog('Remove unused networks?', 'Removes every network that no container is attached to.', 'Prune')) dockerObj('network', { action: 'prune' }, 'Unused networks removed'); } }, 'Prune unused') : null);
+    nSeg.replaceChildren(...[['all', 'All', all.length], ['custom', 'Your own', custom.length], ['idle', 'Nothing attached', idle.length]].map(([v, label, n]) => h('button', { class: nView === v ? 'active' : '', 'aria-pressed': String(nView === v), onclick: () => { nView = v; drawNetworks(); } }, label, h('span', { class: 'cnt' }, String(n)))));
+    const q = nSearch.value.trim().toLowerCase();
+    const rows = all.filter((n) => (nView === 'all' || (nView === 'custom' ? !n.builtin : (!n.builtin && !n.containers))) && (!q || `${n.name} ${n.subnet} ${n.project || ''} ${(n.containerNames || []).join(' ')}`.toLowerCase().includes(q)))
+      .sort((a, b) => (a.builtin - b.builtin) || a.name.localeCompare(b.name));
+    nBox.replaceChildren(h('h2', {}, 'Networks'), nStrip, all.length ? h('div', { class: 'toolbar' }, nSeg, nSearch) : null, dataTable({
+      columns: [
+        { key: 'name', label: 'Name', phone: 'title', render: (n) => h('div', {}, h('b', {}, n.name), n.builtin ? h('span', { class: 'badge', style: { marginLeft: '6px' }, title: 'Created by Docker itself; it cannot be removed' }, 'built-in') : null, n.internal ? h('span', { class: 'badge warn', style: { marginLeft: '6px' }, title: 'Containers on it cannot reach the outside world' }, 'internal') : null, n.project ? h('div', { class: 'muted', style: { fontSize: '12px' } }, `compose project ${n.project}`) : null) },
+        { key: 'containers', label: 'Containers', sortable: false, render: (n) => (n.containers ? chips(n.containerNames || [], 3) : h('span', { class: 'muted' }, 'none attached')) },
+        { key: 'subnet', label: 'Subnet', phone: 'hide', render: (n) => h('div', {}, h('span', { class: 'mono' }, n.subnet || '–'), n.gateway ? h('div', { class: 'muted mono', style: { fontSize: '11.5px' } }, `gateway ${n.gateway}`) : null) },
+        { key: 'driver', label: 'Driver', phone: 'hide' },
+      ],
+      rows, empty: all.length ? 'No network matches' : 'No networks',
+      rowActions: isAdmin ? (n) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+        h('button', { class: 'sm', cmd: `docker network inspect ${n.name}`, onclick: () => inspect('network', n.name) }, 'Inspect'),
+        !n.builtin ? h('button', { class: 'sm danger', disabled: n.containers > 0, title: n.containers ? `${n.containers} container${n.containers === 1 ? ' is' : 's are'} attached: stop or disconnect ${n.containers === 1 ? 'it' : 'them'} first` : '', cmd: `docker network rm ${n.name}`, onclick: async () => { if (await confirmDialog('Remove this network?', `${n.name} is deleted. Containers started later that name it will fail until it exists again.`, 'Remove')) dockerObj('network', { action: 'rm', name: n.name }, 'Network removed'); } }, 'Remove') : null) : undefined,
+    }));
   }
   // ---- tabs: only the open tab loads its data
   const TABS = [['containers', 'Containers', cBox], ['images', 'Images', iBox], ['volumes', 'Volumes', vBox], ['networks', 'Networks', nBox], ['cleanup', 'Cleanup', dBox], ['registries', 'Registries', rBox]]
