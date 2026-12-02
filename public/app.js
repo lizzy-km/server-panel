@@ -575,16 +575,19 @@ function pageDashboard() {
   const cores = h('div', { class: 'cores' });
   const disksBox = h('div', {});
   const infoBox = h('div', {});
+  const topBox = h('div', { class: 'card' }, h('h2', {}, 'Busiest processes'), h('div', { class: 'muted' }, 'Loading…'));
+  const range = h('span', { class: 'muted', style: { fontSize: '12px', fontWeight: 400, marginLeft: '8px' } });
   const header = pageHeader('Dashboard', 'Live system overview', state.user.role === 'admin' && (currentServer() || {}).kind === 'ssh' ? h('button', { class: 'danger', cmd: 'systemctl reboot   # after you type the server name to confirm', onclick: rebootDialog }, 'Reboot server…') : null);
   root.append(header, alertsBox, stats,
     h('div', { class: 'grid g2', style: { marginTop: '14px' } },
-      h('div', { class: 'card' }, h('h2', {}, 'CPU usage'), cpuChart.el),
+      h('div', { class: 'card' }, h('h2', {}, 'CPU usage', range), cpuChart.el),
       h('div', { class: 'card' }, h('h2', {}, 'Memory usage'), memChart.el),
       h('div', { class: 'card' }, h('h2', {}, 'Network throughput', h('span', { class: 'legend' }, h('span', {}, h('i', { style: { background: '#2563eb' } }), 'Download'), h('span', {}, h('i', { style: { background: '#f59e0b' } }), 'Upload'))), netChart.el),
-      h('div', { class: 'card', style: { gridColumn: '1 / -1' } }, h('h2', {}, 'CPU cores'), cores)),
+      h('div', { class: 'card' }, h('h2', {}, 'CPU cores'), cores)),
     h('div', { class: 'grid g2', style: { marginTop: '14px' } },
-      h('div', { class: 'card' }, h('h2', {}, 'Disks'), disksBox),
-      h('div', { class: 'card' }, h('h2', {}, 'System'), infoBox)));
+      topBox,
+      h('div', { class: 'card' }, h('h2', {}, 'Disks'), disksBox)),
+    h('div', { class: 'card', style: { marginTop: '14px' } }, h('h2', {}, 'System'), infoBox));
 
   const statCard = (label, value, detail, pct) => h('div', { class: 'card stat' },
     h('div', { class: 'label' }, label), h('div', { class: 'value' }, value), h('div', { class: 'detail' }, detail),
@@ -596,8 +599,10 @@ function pageDashboard() {
     points = r.points;
     const l = points[points.length - 1];
     if (!l) return;
+    const perCore = l.cores.length ? (l.load[0] / l.cores.length) * 100 : undefined; // a load of 1.0 on one core is "full"; on 4 cores it is 25%
+    if (points.length > 1) range.textContent = `last ${Math.max(1, Math.round((l.t - points[0].t) / 60000))} min`;
     stats.replaceChildren(
-      statCard('CPU', fmt.pct(l.cpu), `Load ${l.load.map((x) => x.toFixed(2)).join(' · ')}`, l.cpu),
+      statCard('CPU', fmt.pct(l.cpu), `Load ${l.load.map((x) => x.toFixed(2)).join(' · ')}${l.cores.length ? ` on ${l.cores.length} core${l.cores.length === 1 ? '' : 's'}` : ''}`, Math.max(l.cpu, perCore === undefined ? 0 : Math.min(perCore, 100))),
       statCard('Memory', fmt.pct(l.mem.percent), `${fmt.bytes(l.mem.used)} of ${fmt.bytes(l.mem.total)}`, l.mem.percent),
       statCard('Network ↓', fmt.rate(l.rx), 'Receive'),
       statCard('Network ↑', fmt.rate(l.tx), 'Transmit'),
@@ -605,9 +610,24 @@ function pageDashboard() {
     cpuChart.update(points); memChart.update(points); netChart.update(points);
     cores.replaceChildren(...l.cores.map((c, i) => h('div', { class: 'core' }, `Core ${i}`, h('div', { class: 'bar ' + level(c) }, h('span', { style: { width: `${c}%` } })), fmt.pct(c))));
   }
+  async function tickTop() {
+    const r = await api('/api/processes');
+    if (!r.available) { topBox.replaceChildren(h('h2', {}, 'Busiest processes'), h('div', { class: 'muted' }, r.error || 'Not available on this server')); return; }
+    const mini = (title, key, fmtv) => {
+      const list = [...r.list].sort((a, b) => b[key] - a[key]).slice(0, 5);
+      return h('div', {}, h('div', { class: 'muted', style: { fontSize: '12px', margin: '2px 0 4px' } }, title),
+        ...list.map((p) => h('div', { class: 'row', style: { justifyContent: 'space-between', gap: '8px', padding: '2px 0', flexWrap: 'nowrap' } }, h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: p.command }, p.name, h('span', { class: 'muted' }, ` ${p.pid}`)), h('b', { class: p[key] >= 50 ? 'bad-text' : '' }, fmtv(p)))));
+    };
+    topBox.replaceChildren(h('h2', {}, 'Busiest processes', h('a', { href: '#/processes', style: { fontSize: '12.5px', fontWeight: 400, marginLeft: '8px' } }, 'All processes →')),
+      h('div', { class: 'grid g2', style: { gap: '14px' } }, mini('By CPU', 'cpu', (p) => fmt.pct(p.cpu, 1)), mini('By memory', 'mem', (p) => `${fmt.pct(p.mem, 1)} · ${fmt.bytes(p.rss, 0)}`)));
+  }
   async function tickSlow() {
-    const [sys, al] = await Promise.all([api('/api/system'), api('/api/alerts')]);
-    alertsBox.replaceChildren(...al.alerts.map((a) => h('div', { class: 'alert ' + (a.level === 'crit' ? 'crit' : '') }, '⚠ ' + a.message)));
+    const [sys, al, svc] = await Promise.all([api('/api/system'), api('/api/alerts'), api('/api/services').catch(() => null)]);
+    // one box for everything that needs a look: alerts, failed services (each links to where it is fixed)
+    const failed = svc && svc.available ? (svc.list || []).filter((u) => u.active === 'failed') : [];
+    const items = [...al.alerts.map((a) => h('div', { class: 'alert ' + (a.level === 'crit' ? 'crit' : '') }, '⚠ ' + a.message)),
+      ...(failed.length ? [h('div', { class: 'alert crit' }, `✕ ${failed.length} service${failed.length === 1 ? ' has' : 's have'} failed: ${failed.slice(0, 4).map((u) => u.unit.replace(/\.service$/, '')).join(', ')}${failed.length > 4 ? ` and ${failed.length - 4} more` : ''}. `, h('a', { href: '#/services' }, 'Open Services'))] : [])];
+    alertsBox.replaceChildren(...(items.length ? items : [h('div', { class: 'alert ok', style: { display: 'flex', gap: '8px' } }, '✓ ', 'Everything looks healthy: CPU, memory and disks are below their alert thresholds' + (svc && svc.available ? ' and no service has failed.' : '.'))]));
     const i = sys.info;
     infoBox.replaceChildren(h('table', {}, h('tbody', {}, [
       ['Hostname', i.hostname], ['OS', i.os], ['Kernel', `${i.kernel} (${i.arch})`], ['CPU', `${i.cpuModel} × ${i.cpuCount}`],
@@ -623,7 +643,7 @@ function pageDashboard() {
   if (state.user.role === 'admin') {
     header.lastChild.append(h('button', { class: 'sm', cmd: 'panel: sets when the dashboard shows CPU / memory / disk warnings', onclick: thresholdDialog }, 'Alert thresholds'));
   }
-  poll(tickMetrics, 3000); poll(tickSlow, 15000);
+  poll(tickMetrics, 3000); poll(tickSlow, 15000); poll(tickTop, 6000);
   return root;
 }
 
@@ -644,42 +664,88 @@ async function thresholdDialog() {
 function pageProcesses() {
   const isAdmin = state.user.role === 'admin';
   const holder = h('div', { class: 'card' });
+  const strip = h('div', { class: 'strip hidden' });
   const sort = { key: 'cpu', dir: 'desc', onSort(k) { if (sort.key === k) sort.dir = sort.dir === 'asc' ? 'desc' : 'asc'; else { sort.key = k; sort.dir = 'desc'; } draw(); } };
   const search = h('input', { placeholder: 'Filter by name, user, PID, command…', class: 'grow', oninput: () => draw() });
-  let rows = [];
-  let paused = false;
-  let showAll = false;
+  const who = h('select', { 'aria-label': 'User', onchange: () => draw() }, h('option', { value: '' }, 'All users'));
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' });
+  const groupSw = h('input', { type: 'checkbox', class: 'switch', id: 'proc-group', 'aria-label': 'Group by program', onchange: () => { grouped = groupSw.checked; draw(); } });
+  let rows = []; let paused = false; let showAll = false; let view = 'all'; let grouped = false;
   const expanded = new Set(); // PIDs whose full command line is shown (kept across the automatic refresh)
-  const pause = h('button', { cmd: 'panel: stops/starts the automatic refresh of this list', onclick: () => { paused = !paused; pause.textContent = paused ? 'Resume' : 'Pause'; } }, 'Pause');
+  const pause = h('button', { cmd: 'panel: stops/starts the automatic refresh of this list', onclick: () => { paused = !paused; pause.textContent = paused ? 'Resume' : 'Pause'; strip.classList.toggle('warn', paused); } }, 'Pause');
+  const busy = (r) => r.cpu >= 1 || r.mem >= 2;
+  const odd = (r) => /^[ZD]/.test(r.state || '');
+  const VIEWS = [['all', 'All', () => true], ['busy', 'Busy', busy], ['odd', 'Stuck or zombie', odd]];
+  const levelBadge = (v, warnAt, badAt) => (v >= badAt ? h('span', { class: 'badge bad' }, v.toFixed(1)) : v >= warnAt ? h('span', { class: 'badge warn' }, v.toFixed(1)) : v.toFixed(1));
   const columns = [
     { key: 'pid', label: 'PID', num: true, phone: 'hide' }, { key: 'user', label: 'User', phone: 'hide' },
-    { key: 'cpu', label: 'CPU %', num: true }, { key: 'mem', label: 'MEM %', num: true },
+    { key: 'cpu', label: 'CPU %', num: true, render: (r) => levelBadge(r.cpu, 20, 60) }, { key: 'mem', label: 'MEM %', num: true, render: (r) => levelBadge(r.mem, 10, 30) },
     { key: 'rss', label: 'RSS', num: true, render: (r) => fmt.bytes(r.rss), phone: 'hide' },
-    { key: 'state', label: 'State', phone: 'hide' }, { key: 'elapsed', label: 'Elapsed', phone: 'hide' },
+    { key: 'state', label: 'State', phone: 'hide', render: (r) => (odd(r) ? h('span', { class: 'badge warn', title: /^Z/.test(r.state) ? 'Zombie: finished, but its parent has not collected it' : 'Uninterruptible sleep (usually waiting for disk or network)' }, r.state) : r.state) },
+    { key: 'elapsed', label: 'Elapsed', phone: 'hide' },
     // the program name, then its full command line on one clamped line (click to read all of it)
     { key: 'command', label: 'Command', phone: 'title', render: (r) => h('div', { class: 'proc' }, h('b', {}, r.name),
       h('span', { class: 'clamp mono' + (expanded.has(r.pid) ? ' open' : ''), title: r.command, onclick: (e) => { const on = !expanded.has(r.pid); if (on) expanded.add(r.pid); else expanded.delete(r.pid); e.currentTarget.classList.toggle('open', on); } }, r.command)) },
   ];
+  const groupColumns = [
+    { key: 'name', label: 'Program', phone: 'title', render: (g) => h('b', {}, g.name) },
+    { key: 'count', label: 'Processes', num: true },
+    { key: 'cpu', label: 'CPU %', num: true, render: (g) => levelBadge(g.cpu, 40, 100) }, { key: 'mem', label: 'MEM %', num: true, render: (g) => levelBadge(g.mem, 20, 50) },
+    { key: 'rss', label: 'RSS', num: true, render: (g) => fmt.bytes(g.rss), phone: 'hide' },
+    { key: 'users', label: 'User', phone: 'hide' },
+  ];
+  const sum = (l, k) => l.reduce((n, x) => n + (Number(x[k]) || 0), 0);
+  function groupsOf(list) {
+    const m = new Map();
+    for (const r of list) { const g = m.get(r.name) || { name: r.name, count: 0, cpu: 0, mem: 0, rss: 0, set: new Set(), pids: [] }; g.count++; g.cpu += r.cpu; g.mem += r.mem; g.rss += r.rss; g.set.add(r.user); g.pids.push(r.pid); m.set(r.name, g); }
+    return [...m.values()].map((g) => ({ ...g, users: [...g.set].join(', ') }));
+  }
   function draw() {
+    const pick = VIEWS.find((v) => v[0] === view)[2];
+    const list = rows.filter((r) => pick(r) && (!who.value || r.user === who.value));
+    const states = (k) => rows.filter((r) => r.state && r.state.startsWith(k)).length;
+    strip.className = 'strip' + (paused ? ' warn' : '');
+    strip.replaceChildren(h('span', { class: 'label' }, `${rows.length} processes`), h('span', { class: 'muted' }, `${states('R')} running · ${states('S') + states('I')} sleeping${states('Z') ? ` · ${states('Z')} zombie` : ''}${states('D') ? ` · ${states('D')} waiting for disk` : ''} · together ${fmt.pct(sum(rows, 'cpu'), 0)} CPU, ${fmt.pct(sum(rows, 'mem'), 0)} memory${paused ? ' · refresh paused' : ''}`));
+    seg.replaceChildren(...VIEWS.map(([v, label, fn]) => h('button', { class: view === v ? 'active' : '', 'aria-pressed': String(view === v), onclick: () => { view = v; draw(); } }, label, h('span', { class: 'cnt' }, String(rows.filter(fn).length)))));
+    if (grouped) {
+      const gs = groupsOf(list).sort((a, b) => b[sort.key === 'cpu' || sort.key === 'mem' || sort.key === 'rss' || sort.key === 'count' ? sort.key : 'cpu'] - a[sort.key === 'cpu' || sort.key === 'mem' || sort.key === 'rss' || sort.key === 'count' ? sort.key : 'cpu']);
+      holder.replaceChildren(dataTable({
+        columns: groupColumns, rows: gs, sort: { key: 'none', dir: 'asc', onSort: (k) => { sort.key = k; sort.dir = 'desc'; draw(); } }, filterText: search.value, empty: 'No matching processes',
+        rowActions: (g) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+          h('button', { class: 'sm', cmd: 'panel: shows the individual processes of this program', onclick: () => { grouped = false; groupSw.checked = false; search.value = g.name; draw(); } }, 'Show'),
+          isAdmin && g.count > 1 ? actionMenu([{ label: `Stop all ${g.count}…`, cls: 'danger', cmd: `kill -s TERM ${g.pids.slice(0, 6).join(' ')} ...   # each one is asked to exit cleanly`, onclick: () => stopAll(g) }]) : null),
+      }));
+      return;
+    }
     holder.replaceChildren(dataTable({
-      columns, rows, sort, filterText: search.value, empty: 'No matching processes', limit: showAll ? 0 : (matchMedia('(max-width: 640px)').matches ? 25 : 60), onShowAll: () => { showAll = true; draw(); },
+      columns, rows: list, sort, filterText: search.value, empty: 'No matching processes', limit: showAll ? 0 : (matchMedia('(max-width: 640px)').matches ? 25 : 60), onShowAll: () => { showAll = true; draw(); },
       rowActions: isAdmin ? (r) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
         h('button', { class: 'sm', cmd: `kill -s TERM ${r.pid}   # asks the process to exit cleanly`, onclick: () => signal(r, 'SIGTERM') }, 'Stop'),
         actionMenu([{ label: 'Kill (SIGKILL)…', cls: 'danger', cmd: `kill -s KILL ${r.pid}   # ends it immediately`, onclick: () => signal(r, 'SIGKILL') }])) : null,
     }));
   }
   async function signal(r, sig) {
-    if (!(await confirmDialog(`Send ${sig}?`, `Process ${r.pid} (${r.name}) owned by ${r.user}.`, sig === 'SIGKILL' ? 'Kill' : 'Stop'))) return;
-    try { await api('/api/processes/kill', { method: 'POST', body: { pid: r.pid, signal: sig } }); toast(`${sig} sent to ${r.pid}`); load(); } catch (e) { fail(e); }
+    if (!(await confirmDialog(`Send ${sig}?`, `Process ${r.pid} (${r.name}) owned by ${r.user}.\n${r.command.slice(0, 200)}`, sig === 'SIGKILL' ? 'Kill' : 'Stop'))) return;
+    try { await api('/api/processes/kill', { method: 'POST', body: { pid: r.pid, signal: sig } }); toast(`${sig} sent to ${r.pid}`); load(true); } catch (e) { fail(e); }
   }
-  async function load() {
-    if (paused) return;
+  async function stopAll(g) {
+    if (!(await confirmDialog(`Stop all ${g.count} “${g.name}” processes?`, `Each one is asked to exit cleanly (SIGTERM). If this program is a web server or a worker pool, the apps behind it stop answering until it is started again.`, `Stop ${g.count}`))) return;
+    let ok = 0; let firstErr = null;
+    for (const pid of g.pids) { try { await api('/api/processes/kill', { method: 'POST', body: { pid, signal: 'SIGTERM' } }); ok++; } catch (e) { firstErr = firstErr || e; } }
+    toast(`SIGTERM sent to ${ok} of ${g.count}`, ok < g.count); if (firstErr && !ok) fail(firstErr); load(true);
+  }
+  async function load(force) {
+    if (paused && !force) return;
     const r = await api('/api/processes');
     if (!r.available) { holder.replaceChildren(h('div', { class: 'notice' }, r.error)); return; }
-    rows = r.list; draw();
+    rows = r.list;
+    const users = [...new Set(rows.map((x) => x.user))].sort(); const cur = who.value;
+    who.replaceChildren(h('option', { value: '' }, 'All users'), ...users.map((u) => h('option', { value: u }, u))); who.value = users.includes(cur) ? cur : '';
+    draw();
   }
   poll(load, 4000);
-  return h('div', {}, pageHeader('Processes', 'Sorted by CPU by default — click a column header to re-sort'),
+  return h('div', {}, pageHeader('Processes', 'Sorted by CPU by default — click a column header to re-sort'), strip,
+    h('div', { class: 'toolbar' }, seg, who, h('label', { class: 'row', for: 'proc-group', style: { gap: '6px' } }, groupSw, 'Group by program')),
     h('div', { class: 'toolbar' }, search, pause), holder);
 }
 
