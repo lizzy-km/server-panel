@@ -743,7 +743,10 @@ const CRON_HINT = 'cronie is not installed (Amazon Linux 2023 does not ship it).
 async function readCrontab(host) {
   const r = await host.run('crontab', ['-l']);
   if (r.missing) return { available: false, content: '', hint: CRON_HINT };
-  return { available: true, content: r.ok ? r.stdout : '' };
+  // the server's own clock and time zone: cron runs on it, so "next run" must be worked out on it
+  const d = await host.run('date', ['+%Y-%m-%dT%H:%M:%S|%Z|%z']).catch(() => null);
+  const m = d && d.ok ? /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\|([^|]*)\|([+-]\d{4})$/.exec(d.stdout.trim()) : null;
+  return { available: true, content: r.ok ? r.stdout : '', now: m ? { wall: m[1], zone: m[2], offset: m[3] } : null };
 }
 
 function validateCrontab(content) {

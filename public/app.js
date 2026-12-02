@@ -104,13 +104,14 @@ function toast(msg, bad = false) {
 }
 const fail = (e) => toast(e.message || String(e), true);
 
-function modal(title, content, { wide = false, actions = [] } = {}) {
+function modal(title, content, { wide = false, actions = [], beforeClose } = {}) {
   const close = () => bg.remove();
-  const bg = h('div', { class: 'modal-bg', onmousedown: (e) => { if (e.target === bg) close(); } },
+  const tryClose = () => { if (!beforeClose || beforeClose()) close(); }; // backdrop click and Escape ask first when there is unsaved work
+  const bg = h('div', { class: 'modal-bg', onmousedown: (e) => { if (e.target === bg) tryClose(); } },
     h('div', { class: 'modal' + (wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('h2', {}, title), content,
       actions.length ? h('div', { class: 'actions' }, actions.map((a) => h('button', { class: a.cls || '', cmd: a.cmd, onclick: () => a.onclick(close) }, a.label))) : null));
-  bg.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  bg.addEventListener('keydown', (e) => { if (e.key === 'Escape') tryClose(); });
   document.body.append(bg);
   const first = bg.querySelector('input,textarea,select,button.primary');
   if (first) first.focus();
@@ -1616,21 +1617,39 @@ function pageFiles() {
     pinnedEl.replaceChildren(h('div', { class: 'card pinned' }, head, ...(collapsed ? [] : pinGroups.map(groupBlock))));
   }
 
+  const fileQ = h('input', { placeholder: 'Filter this folder…', 'aria-label': 'Filter this folder', style: { width: '190px' }, oninput: () => redrawList() });
+  const hiddenOn = h('input', { type: 'checkbox', class: 'switch', id: 'files-hidden', 'aria-label': 'Show hidden files', checked: sessionStorageGet('panel-files-hidden') !== '0', onchange: () => { sessionStoragePut('panel-files-hidden', hiddenOn.checked ? '1' : '0'); redrawList(); } });
+  const fsort = { key: 'name', dir: 'asc' };
+  const sortBy = (k) => { fsort.dir = fsort.key === k && fsort.dir === 'asc' ? 'desc' : 'asc'; fsort.key = k; redrawList(); };
+  const arrow = (k) => (fsort.key === k ? (fsort.dir === 'asc' ? ' ▲' : ' ▼') : '');
+  /** Folders first, then by the chosen column. */
+  function visibleRows(r) {
+    const q = fileQ.value.trim().toLowerCase();
+    const rows = r.entries.filter((e) => (hiddenOn.checked || !e.name.startsWith('.')) && (!q || e.name.toLowerCase().includes(q)));
+    const dir = fsort.dir === 'asc' ? 1 : -1;
+    const val = (e) => (fsort.key === 'name' ? e.name.toLowerCase() : e[fsort.key]);
+    rows.sort((a, b) => ((b.type === 'dir') - (a.type === 'dir')) || ((val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * dir) || a.name.localeCompare(b.name));
+    return rows.map((e, i) => ({ ...e, _ord: i }));
+  }
   function renderList(r) {
+    const rows = visibleRows(r);
+    const hiddenCount = r.entries.length - rows.length;
     listBox.replaceChildren(dataTable({
         columns: [
-          { key: 'name', label: 'Name', render: (e) => e.type === 'dir'
+          { key: 'name', label: 'Name' + arrow('name'), render: (e) => e.type === 'dir'
             ? h('a', { class: 'fname', href: '#', onclick: (ev) => { ev.preventDefault(); go(join(cwd, e.name)); } }, icon('files', 16), e.name)
             : h('a', { class: 'fname', href: '#', onclick: (ev) => { ev.preventDefault(e.type === 'file' ? edit(join(cwd, e.name)) : go(join(cwd, e.name)).catch(() => {})); } }, icon(e.type === 'link' ? 'domains' : 'logs', 16), e.name) },
-          { key: 'size', label: 'Size', num: true, render: (e) => (e.type === 'dir' ? '–' : fmt.bytes(e.size)) },
-          { key: 'mode', label: 'Mode', phone: 'hide' }, { key: 'mtime', label: 'Modified', render: (e) => fmt.date(e.mtime) },
+          { key: 'size', label: 'Size' + arrow('size'), num: true, render: (e) => (e.type === 'dir' ? '–' : fmt.bytes(e.size)) },
+          { key: 'mode', label: 'Mode', phone: 'hide', sortable: false }, { key: 'mtime', label: 'Modified' + arrow('mtime'), render: (e) => fmt.date(e.mtime) },
         ],
-        rows: r.entries, sort: { key: 'name', dir: 'asc', onSort() {} }, empty: 'This folder is empty',
+        rows, sort: { key: '_ord', dir: 'asc', onSort: sortBy }, empty: hiddenCount || fileQ.value ? `Nothing to show here (${hiddenCount} item${hiddenCount === 1 ? '' : 's'} hidden by the filter or “Hidden files”)` : 'This folder is empty',
         rowActions: (e) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
           (() => { const real = toReal(join(cwd, e.name)); const type = e.type === 'dir' ? 'dir' : 'file'; const on = pinsHas(pinGroups, real); return h('button', { class: 'sm star' + (on ? ' on' : ''), title: on ? 'Unpin' : 'Pin to the top', 'aria-pressed': String(on), 'aria-label': `${on ? 'Unpin' : 'Pin'} ${e.name}`, cmd: 'panel: pins it at the top of this page (nothing changes on the server)', onclick: () => togglePin(real, type) }, icon('star', 14)); })(),
           e.type === 'file' ? h('a', { class: 'btn sm', style: { textDecoration: 'none', fontSize: '12px', padding: '3px 9px' }, href: withServer('/api/files/download?path=' + encodeURIComponent(join(cwd, e.name))) }, 'Download') : null,
           actionMenu([
             { label: 'Pin to a group…', cmd: 'panel: pins it at the top of this page, in a group you choose', onclick: () => { const real = toReal(join(cwd, e.name)); groupDialog('Pin to group', defaultGroup(), (name) => { try { savePins(pinsAdd(pinGroups.some((x) => x.name === name) ? pinGroups : pinsAddGroup(pinGroups, name), name, { path: real, type: e.type === 'dir' ? 'dir' : 'file' }), `Pinned to “${name}”`); } catch (er) { fail(er); } }); } },
+            { label: 'Copy path', cmd: 'panel: copies the full path to the clipboard', onclick: async () => { try { await navigator.clipboard.writeText(toReal(join(cwd, e.name))); toast('Path copied'); } catch { toast(toReal(join(cwd, e.name))); } } },
+            state.features.exec && isAdminUser() ? { label: e.type === 'dir' ? 'Open terminal here' : 'Open terminal in this folder', cmd: 'panel: opens the Terminal with this folder as the current one (cd)', onclick: () => openTerminalAt(e.type === 'dir' ? toReal(join(cwd, e.name)) : toReal(cwd)) } : null,
             { label: 'Rename…', cmd: `SFTP rename ${e.name}   # no shell command`, onclick: () => rename(e) },
             { label: 'Permissions (chmod)…', cmd: `SFTP chmod <mode> ${e.name}   # same as: chmod <mode> ${e.name}`, onclick: () => chmod(e) },
             { label: e.type === 'dir' ? 'Delete folder…' : 'Delete…', cls: 'danger', cmd: `SFTP ${e.type === 'dir' ? 'rmdir / delete' : 'remove'} ${e.name}   # same as: rm ${e.type === 'dir' ? '-r ' : ''}${e.name}`, onclick: () => del(e) },
@@ -1644,9 +1663,10 @@ function pageFiles() {
       const r = await api('/api/files/list?path=' + encodeURIComponent(path));
       cwd = r.path; loaded = true; sessionStoragePut(cwdKey, cwd);
       drawCrumbs();
-      lastListing = r; renderList(r);
+      lastListing = r; if (!r._keepFilter) fileQ.value = ''; renderList(r);
     } catch (e) { ffail(e, path); if (!loaded && cwd !== '/') { cwd = '/'; go('/'); } }
   }
+  const openTerminalAt = (real) => { const key = (currentServer() || {}).id || 'local'; (termSessions[key] = termSessions[key] || { blocks: [], cwd: '' }).cwd = real; location.hash = '#/terminal'; };
   const pinFolder = h('button', { cmd: 'panel: pins this folder at the top of this page (nothing changes on the server)', onclick: () => togglePin(toReal(cwd), 'dir') });
   function drawCrumbs() {
     drawPlaces();
@@ -1658,15 +1678,31 @@ function pageFiles() {
   async function edit(path) {
     let data;
     try { data = await api('/api/files/read?path=' + encodeURIComponent(path)); } catch (e) { return ffail(e); }
-    const ta = h('textarea', { class: 'editor', spellcheck: false, value: data.content });
+    let saved = data.content;
+    const ta = h('textarea', { class: 'editor', spellcheck: false, value: data.content, 'aria-label': `Contents of ${path}` });
+    const badge = h('span', { class: 'badge warn hidden' }, 'unsaved changes');
+    const info = h('span', { class: 'muted', style: { fontSize: '12px' } });
+    const wrap = h('input', { type: 'checkbox', class: 'switch', id: 'ed-wrap', 'aria-label': 'Wrap long lines', onchange: () => { ta.style.whiteSpace = wrap.checked ? 'pre-wrap' : 'pre'; } });
+    ta.style.whiteSpace = 'pre';
+    const dirty = () => ta.value !== saved;
+    const refresh = () => {
+      const v = ta.value; const pos = ta.selectionStart; const before = v.slice(0, pos).split('\n');
+      info.textContent = `${v.split('\n').length} lines · ${fmt.bytes(new Blob([v]).size)} · line ${before.length}, column ${before[before.length - 1].length + 1}`;
+      badge.classList.toggle('hidden', !dirty());
+    };
+    ['input', 'keyup', 'click'].forEach((ev) => ta.addEventListener(ev, refresh));
     ta.addEventListener('keydown', (e) => {
-      if (e.key === 'Tab') { e.preventDefault(); const s = ta.selectionStart; ta.setRangeText('\t', s, ta.selectionEnd, 'end'); }
+      if (e.key === 'Tab') { e.preventDefault(); const s = ta.selectionStart; ta.setRangeText('\t', s, ta.selectionEnd, 'end'); refresh(); }
       if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save.click(); }
     });
     const save = h('button', { class: 'primary', cmd: 'SFTP write file   # replaces the file with the editor contents' }, 'Save');
-    save.onclick = act(save, async () => { await api('/api/files/write', { method: 'PUT', body: { path, content: ta.value } }); toast('Saved'); });
-    modal(path, ta, { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] });
+    save.onclick = act(save, async () => { await api('/api/files/write', { method: 'PUT', body: { path, content: ta.value } }); saved = ta.value; refresh(); toast('Saved'); });
+    const leave = () => { if (!dirty() || window.confirm('This file has unsaved changes. Close without saving?')) return true; setTimeout(() => ta.focus(), 0); return false; };
+    const dl = h('a', { class: 'btn sm', style: { textDecoration: 'none', fontSize: '12px', padding: '3px 9px' }, href: withServer('/api/files/download?path=' + encodeURIComponent(path)) }, 'Download');
+    const bar = h('div', { class: 'row', style: { justifyContent: 'space-between', margin: '0 0 8px', flexWrap: 'wrap' } }, h('span', { class: 'row', style: { gap: '10px' } }, badge, info), h('span', { class: 'row', style: { gap: '10px' } }, h('label', { class: 'row', for: 'ed-wrap', style: { gap: '6px', fontSize: '12.5px' } }, wrap, 'Wrap'), dl));
+    modal(path, h('div', {}, bar, ta), { wide: true, beforeClose: leave, actions: [{ label: 'Close', onclick: (c) => { if (leave()) c(); } }] });
     document.querySelector('.modal .actions').prepend(save);
+    refresh();
   }
   async function rename(e) {
     const to = await promptDialog('Rename', 'New path', join(cwd, e.name));
@@ -1703,7 +1739,9 @@ function pageFiles() {
   root.append(pageHeader('Files', `Browse and edit files on ${(currentServer() || {}).name || ''} (root: ${(currentServer() || {}).fileRoot || '/'})`),
     accessStrip, pinnedEl, placesEl,
     h('div', { class: 'toolbar' }, crumbs, h('span', { class: 'grow' }),
+      fileQ, h('label', { class: 'row', for: 'files-hidden', style: { gap: '6px', fontSize: '12.5px' } }, hiddenOn, 'Hidden'),
       pinFolder,
+      state.features.exec && isAdminUser() ? h('button', { cmd: 'panel: opens the Terminal in this folder (cd)', onclick: () => openTerminalAt(toReal(cwd)) }, 'Terminal') : null,
       h('button', { cmd: 'SFTP list parent folder   # same as: ls -la ..', onclick: () => go(parent(cwd)) }, '↑ Up'), h('button', { cmd: 'SFTP list this folder   # same as: ls -la', onclick: () => go(cwd) }, 'Refresh'),
       actionMenu([{ label: 'New file…', cmd: 'SFTP create empty file   # same as: touch <name>', onclick: () => newItem('file') }, { label: 'New folder…', cmd: 'SFTP mkdir   # same as: mkdir <name>', onclick: () => newItem('dir') }], 'Create', 'New ▾'),
       h('button', { class: 'primary', cmd: 'SFTP upload   # writes the chosen file into this folder', onclick: () => picker.click() }, 'Upload'), picker),
@@ -1798,7 +1836,10 @@ const DAYS_FOR_FORM = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', '
 function pageCron() {
   const sv = currentServer() || {};
   const who = sv.kind === 'ssh' ? sv.username : 'the user running the panel';
-  let entries = []; let mode = 'jobs'; let available = true; let hint = '';
+  let entries = []; let mode = 'jobs'; let available = true; let hint = ''; let serverNow = null; let nowAt = 0; let daemon = null;
+  const wallNow = () => (serverNow ? new Date(Date.parse(serverNow.wall + 'Z') + (Date.now() - nowAt)) : null); // the server's clock, kept ticking
+  const strip = h('div', {});
+  const subtitle = h('span', {});
   const body = h('div', {});
   const modeSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'View' });
   const addBtn = h('button', { class: 'primary', cmd: 'crontab -   # the whole crontab is rewritten with your change; lines you did not touch stay exactly as they were', onclick: () => jobDialog(null) }, 'Add job');
@@ -1834,23 +1875,28 @@ function pageCron() {
       custom.parentElement && (custom.parentElement.style.display = p === 'custom' ? '' : 'none');
       const s = schedule();
       preview.replaceChildren(describeCron(s), ' → ', h('code', {}, `${s} ${escapeCommand(command.value.trim()) || '<command>'}`));
+      const c = command.value.trim();
+      if (c && !/>|\|\s*(logger|tee)\b|\blogger\b/.test(c)) {
+        const slug = (name.value.trim() || c.split(/\s+/)[0].split('/').pop() || 'job').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'job';
+        preview.append(h('div', { style: { marginTop: '6px' } }, 'Nothing saves this job’s output, so errors vanish (cron tries to e-mail them to a mailbox nobody reads). ', h('button', { type: 'button', class: 'sm', onclick: () => { command.value = `${c} >> "$HOME/cron-${slug}.log" 2>&1`; sync(); } }, 'Write output to a log file')));
+      }
     }
     [preset, time, minute, wday, mday, custom, command].forEach((el) => { el.addEventListener('input', sync); el.addEventListener('change', sync); });
     const customRow = h('div', { class: 'field', style: { margin: '0' } }, h('label', {}, 'Cron expression'), custom, h('div', { class: 'muted', style: { fontSize: '12px' } }, 'minute hour day-of-month month day-of-week, for example 0 3 * * 1 = Mondays at 03:00'));
     const content = h('div', { style: { display: 'grid', gap: '12px' } }, err, row('Name', name), row('When', preset), when, customRow, row('Command', command), preview);
     sync();
-    modal(job ? 'Edit job' : 'Add job', content, { wide: true, actions: [
+    modal(job && !job._copy ? 'Edit job' : 'Add job', content, { wide: true, actions: [
       { label: 'Cancel', onclick: (c) => c() },
-      { label: job ? 'Save' : 'Add job', cls: 'primary', cmd: 'crontab -   # rewritten with this job; everything else is kept as it was', onclick: async (close) => {
+      { label: job && !job._copy ? 'Save' : 'Add job', cls: 'primary', cmd: 'crontab -   # rewritten with this job; everything else is kept as it was', onclick: async (close) => {
         err.classList.add('hidden');
         const sched = schedule(); const cmd = command.value.trim();
         const problem = !cmd ? 'Enter the command to run.' : /[\r\n]/.test(cmd) ? 'The command must be a single line (put several steps in a script).' : checkSchedule(sched);
         if (problem) { err.textContent = problem; err.classList.remove('hidden'); return; }
         const next = entries.slice();
         const fields = { schedule: sched, command: escapeCommand(cmd), note: name.value.trim().replace(/[\r\n]/g, ' ') };
-        if (job) Object.assign(next[next.indexOf(job)], fields);
+        if (job && !job._copy) Object.assign(next[next.indexOf(job)], fields);
         else next.push({ kind: 'job', enabled: true, ...fields });
-        close(); await persist(next, job ? 'Job saved' : 'Job added');
+        close(); await persist(next, job && !job._copy ? 'Job saved' : 'Job added');
       } },
     ] });
   }
@@ -1869,17 +1915,56 @@ function pageCron() {
             onchange: (e) => { const next = entries.slice(); next[next.indexOf(j)].enabled = e.target.checked; persist(next, e.target.checked ? 'Job switched on' : 'Job switched off'); } }) },
           { key: 'command', label: 'Job', phone: 'title', render: (j) => h('div', { class: 'proc' }, j.note ? h('b', {}, j.note) : null, h('span', { class: 'clamp mono' + (j.note ? '' : ' plain'), title: unescapeCommand(j.command) }, unescapeCommand(j.command))) },
           { key: 'schedule', label: 'When', render: (j) => h('div', {}, h('div', {}, describeCron(j.schedule)), h('div', { class: 'muted mono', style: { fontSize: '11.5px' } }, j.schedule)) },
+          { key: 'next', label: 'Next run', sortable: false, phone: 'hide', render: (j) => {
+            if (!j.enabled) return h('span', { class: 'muted' }, 'switched off');
+            if (/^@reboot$/i.test(j.schedule.trim())) return h('span', { class: 'muted' }, 'at boot');
+            const n = wallNow(); const nx = n ? nextRun(j.schedule, n) : null;
+            return nx ? h('span', { title: `${nx.toUTCString().replace(/ GMT$/, '').replace(/:00$/, '')} (server time${serverNow.zone ? ', ' + serverNow.zone : ''})` }, describeNext(nx, n)) : h('span', { class: 'muted' }, '–');
+          } },
         ],
         rows: list, empty: '',
         rowActions: (j) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
           h('button', { class: 'sm', cmd: 'panel: opens the job to change it', onclick: () => jobDialog(j) }, 'Edit'),
-          actionMenu([{ label: 'Delete job…', cls: 'danger', cmd: 'crontab -   # rewritten without this line', onclick: async () => {
+          actionMenu([
+            state.features.exec && state.user.role === 'admin' ? { label: 'Run now…', cmd: unescapeCommand(j.command), onclick: () => runNow(j) } : null,
+            { label: 'Duplicate', cmd: 'panel: opens a copy of this job to change before it is added', onclick: () => jobDialog({ ...j, _copy: true, note: j.note ? `${j.note} (copy)` : '' }) },
+            { label: 'Delete job…', cls: 'danger', cmd: 'crontab -   # rewritten without this line', onclick: async () => {
             if (!(await confirmDialog('Delete this job?', `${j.note ? j.note + ': ' : ''}${unescapeCommand(j.command)}`, 'Delete'))) return;
             const next = entries.slice(); next.splice(next.indexOf(j), 1); persist(next, 'Job deleted');
           } }])),
       })) : h('div', { class: 'card empty' }, 'No scheduled jobs yet. Use “Add job” to run a command on a schedule.'),
       others.length ? h('details', { class: 'sec', style: { marginTop: '14px' } }, h('summary', {}, `Settings and other lines kept as they are (${others.length})`), h('pre', { class: 'out', style: { margin: '6px 0 0' } }, others.map((o) => o.raw).join('\n'))) : null,
       h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '14px' } }, `These jobs run as ${who}. Every change rewrites the crontab; comments, MAILTO= and other lines you did not touch stay exactly as they were. Percent signs in a command are escaped for you.`));
+  }
+
+  /** Run the job's command once, right now, as the same user cron would use. Cron's own environment is smaller (PATH=/usr/bin:/bin), so a job that works here can still fail in cron. */
+  async function runNow(j) {
+    const cmd = unescapeCommand(j.command);
+    if (!(await confirmDialog('Run this job now?', `${cmd}\n\nIt runs once, immediately, as ${who}, and this does not change its schedule.`, 'Run now', false))) return;
+    const out = h('pre', { class: 'out', style: { maxHeight: '55vh', overflow: 'auto' } }, 'Running…');
+    modal(j.note || 'Run now', h('div', {}, h('div', { class: 'mono muted', style: { marginBottom: '6px', overflowWrap: 'anywhere' } }, `$ ${cmd}`), out), { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] });
+    try {
+      const r = await api('/api/exec', { method: 'POST', body: { command: cmd, timeoutMs: 120000 } });
+      out.textContent = `${r.output || '(no output)'}\n\n— exit ${r.code ?? r.signal ?? '?'} · ${r.ms} ms${r.timedOut ? ' · TIMED OUT after 2 minutes' : ''}`;
+    } catch (e) { out.textContent = e.message; }
+  }
+  async function recentRuns() {
+    try {
+      let unit = 'crond'; let r = await api('/api/logs/journal?lines=150&unit=crond');
+      if (!r.output || !r.output.trim()) { const r2 = await api('/api/logs/journal?lines=150&unit=cron').catch(() => null); if (r2 && r2.output && r2.output.trim()) { r = r2; unit = 'cron'; } }
+      modal('Recent cron activity', h('div', {}, h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '6px' } }, 'Each line is a job cron started (CMD) or a problem it hit. A job’s own output is not here unless the job writes it to a file.'), h('pre', { class: 'out', style: { maxHeight: '60vh', overflow: 'auto' } }, r.output || '(nothing logged yet)')),
+        { wide: true, actions: [{ label: 'Open in Logs', onclick: (c) => { c(); try { sessionStorage.setItem('logs.unit', unit); } catch { /* ignore */ } location.hash = '#/logs'; } }, { label: 'Close', onclick: (c) => c() }] });
+    } catch (e) { fail(e); }
+  }
+  async function checkDaemon() {
+    try {
+      const r = await api('/api/services');
+      daemon = r.available ? (r.list || []).find((u) => /^(crond|cron)\.service$/.test(u.unit)) || null : null;
+    } catch { daemon = null; }
+    if (daemon && daemon.active !== 'active') {
+      strip.replaceChildren(h('div', { class: 'strip warn' }, h('span', { class: 'grow' }, `The cron service (${daemon.unit}) is ${daemon.active}: no job will run until it is started.`),
+        state.user.role === 'admin' ? h('button', { class: 'sm primary', cmd: `systemctl enable --now ${daemon.unit}`, onclick: async () => { try { await api('/api/services/action', { method: 'POST', body: { unit: daemon.unit, action: 'start' } }); await api('/api/services/action', { method: 'POST', body: { unit: daemon.unit, action: 'enable' } }).catch(() => {}); toast('Cron service started'); checkDaemon(); } catch (e) { fail(e); } } }, 'Start it') : null));
+    } else strip.replaceChildren();
   }
 
   function drawText() {
@@ -1895,12 +1980,16 @@ function pageCron() {
     try {
       const r = await api('/api/cron');
       available = !!r.available; hint = r.hint || '';
+      serverNow = r.now || null; nowAt = Date.now();
+      subtitle.textContent = serverNow ? ` · server time ${serverNow.wall.slice(11, 16)}${serverNow.zone ? ' ' + serverNow.zone : ''}` : '';
       entries = parseCrontab(r.content || '');
-      draw();
+      draw(); if (available) checkDaemon();
     } catch (e) { fail(e); }
   }
   load();
-  return h('div', {}, pageHeader('Cron jobs', `Scheduled commands on ${sv.name || 'this server'}`, addBtn), h('div', { class: 'toolbar' }, modeSeg), body);
+  poll(() => { if (serverNow && mode === 'jobs' && available) draw(); }, 30000); // keeps "in 5 min" honest
+  const sub = h('span', {}, `Scheduled commands on ${sv.name || 'this server'}`, subtitle);
+  return h('div', {}, pageHeader('Cron jobs', sub, h('button', { cmd: 'journalctl -u crond -n 150', onclick: recentRuns }, 'Recent activity'), addBtn), strip, h('div', { class: 'toolbar' }, modeSeg), body);
 }
 
 // ---------------------------------------------------------------- terminal
