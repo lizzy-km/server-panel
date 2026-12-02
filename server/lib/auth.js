@@ -42,7 +42,8 @@ function validatePassword(pw) {
 const DUMMY_HASH = hashPassword('dummy-password-for-timing');
 
 class Auth {
-  constructor(store, { sessionHours = 12 } = {}) {
+  constructor(store, { sessionHours = 12, setupToken = '' } = {}) {
+    this.fixedSetupToken = setupToken || '';
     this.store = store;
     this.ttl = sessionHours * 3600 * 1000;
     this.failures = new Map(); // ip -> {count, until}
@@ -53,7 +54,7 @@ class Auth {
   needsSetup() { return this.users.length === 0; }
 
   ensureSetupToken() {
-    if (this.needsSetup() && !this.setupToken) this.setupToken = crypto.randomBytes(12).toString('hex');
+    if (this.needsSetup() && !this.setupToken) this.setupToken = this.fixedSetupToken || crypto.randomBytes(12).toString('hex');
     return this.setupToken;
   }
 
