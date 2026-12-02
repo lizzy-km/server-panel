@@ -259,6 +259,16 @@ function createApp(overrides = {}) {
     return { ok: true };
   });
   scoped('GET', '/api/network/ports', 'user', async (ctx) => sys.listeningPorts(ctx.srv.host));
+  // "Is this port reachable from outside?": the panel itself tries to connect to the server's address. Only meaningful for a remote server.
+  scoped('POST', '/api/network/reach', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const ports = [...new Set((Array.isArray(b.ports) ? b.ports : [b.port]).map(Number))];
+    if (!ports.length || ports.length > 40 || !ports.every((p) => Number.isInteger(p) && p >= 1 && p <= 65535)) throw httpError(400, 'Give up to 40 ports between 1 and 65535');
+    const address = ctx.srv.host.address;
+    if (!address) throw httpError(400, 'The panel runs on this server itself, so a connection from here says nothing about the internet. Add the server over SSH to test its ports from outside.');
+    const results = await Promise.all(ports.map((p) => require('./lib/netcheck').tcpReach(address, p)));
+    return { address, results };
+  });
 
   // --- services ---
   scoped('GET', '/api/services', 'user', async (ctx) => ops.listServices(ctx.srv.host));
@@ -873,7 +883,7 @@ function createApp(overrides = {}) {
   const jobOf = (ctx, id) => { const j = backups.find(id); if (j.serverId !== ctx.srv.id) throw httpError(404, 'Unknown backup job on this server'); return j; };
   scoped('GET', '/api/backups', 'admin', async (ctx) => {
     const jobs = await Promise.all(backups.forServer(ctx.srv.id).map(async (j) => ({ ...backups.publicJob(j), timer: await backups.timerState(j).catch(() => ({ scheduled: j.schedule.kind !== 'manual', active: false })), last: await backups.runs(j.id).then((r) => r[0] || null).catch(() => null) })));
-    return { jobs, s3: await backups.s3Check(ctx.srv.id).catch(() => ({ installed: false })), defaults: { root: config.backupRoot } };
+    return { jobs, s3: await backups.s3Check(ctx.srv.id).catch(() => ({ installed: false })), defaults: { root: config.backupRoot }, disk: await backups.diskInfo(ctx.srv.id).catch(() => null) };
   });
   scoped('POST', '/api/backups', 'admin', async (ctx) => {
     const j = await backups.create(ctx.srv.id, await readJson(ctx.req), ctx.user.username);
@@ -901,6 +911,13 @@ function createApp(overrides = {}) {
     return r;
   });
   scoped('GET', '/api/backups/runs', 'admin', async (ctx) => ({ runs: await backups.runs(jobOf(ctx, q(ctx, 'id')).id) }));
+  scoped('POST', '/api/backups/verify', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const j = jobOf(ctx, String(b.id || ''));
+    const r = await backups.verify(j.id, String(b.run || ''), String(b.file || ''));
+    note(ctx, 'backup_verify', `${j.name} ${b.run} ${b.file}: ${r.ok ? 'ok' : 'DAMAGED'}`);
+    return r;
+  });
   scoped('GET', '/api/backups/download', 'admin', async (ctx) => {
     const j = jobOf(ctx, q(ctx, 'id'));
     const d = await backups.download(j.id, q(ctx, 'run'), q(ctx, 'file'));

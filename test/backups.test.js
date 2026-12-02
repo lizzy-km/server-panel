@@ -94,6 +94,27 @@ test('a folder backup runs, is verified, excludes patterns, downloads and restor
   await del(job.id);
 });
 
+test('a backup can be verified, a damaged one is caught, and the disk space is reported', { skip }, async () => {
+  const job = await mk({ name: 'verifyme' });
+  await runJob(job.id);
+  const [m] = await runs(job.id);
+  const file = m.items[0].file;
+  const ok = await api('POST', '/api/backups/verify', { id: job.id, run: m.run, file });
+  assert.equal(ok.status, 200, ok.raw); assert.equal(ok.json.ok, true); assert.match(ok.json.message, /not damaged/);
+  // damage the stored file: flip bytes in the middle of the archive
+  const stored = path.join(st.target.dir, '..', 'unused'); void stored;
+  const listed = (await api('GET', '/api/backups')).json;
+  assert.ok(listed.disk && listed.disk.totalMb > 0 && listed.disk.freeMb >= 0 && typeof listed.disk.usedMb === 'number', JSON.stringify(listed.disk));
+  const real = execFileSync('bash', ['-c', `ls -d ${listed.defaults.root}/*/${m.run}/${file} 2>/dev/null | head -1`]).toString().trim();
+  assert.ok(real, 'found the stored file on the server');
+  const buf = fs.readFileSync(real); fs.writeFileSync(real, Buffer.concat([buf.subarray(0, Math.floor(buf.length / 2)), Buffer.alloc(40, 7), buf.subarray(Math.floor(buf.length / 2) + 40)]));
+  const bad = await api('POST', '/api/backups/verify', { id: job.id, run: m.run, file });
+  assert.equal(bad.json.ok, false); assert.ok(bad.json.message.length > 3);
+  assert.equal((await api('POST', '/api/backups/verify', { id: job.id, run: m.run, file: '../../etc/passwd' })).status, 400);
+  assert.equal((await api('POST', '/api/backups/verify', { id: job.id, run: 'x', file })).status, 400);
+  await del(job.id);
+});
+
 test('retention keeps only the newest N backups', { skip }, async () => {
   const job = await mk({ name: 'rotate', keep: 2 });
   for (let i = 0; i < 4; i++) { await runJob(job.id); await sleep(1100); }

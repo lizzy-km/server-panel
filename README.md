@@ -277,3 +277,14 @@ public/                 single-page UI
 deploy/                 AL2023 installer + systemd unit
 test/                   unit + end-to-end tests (node:test)
 ```
+
+### Deploying the panel with the panel
+
+Server Panel is a normal Node.js project, so a panel can deploy another panel onto a managed server: **Deploy → New app**, framework *Node.js*, the repository URL of this project, and a port. Nothing else needs configuring:
+
+- The panel listens on the `PORT` the Deploy page assigns (`PANEL_PORT` still wins if you set it).
+- Its dependencies are committed in `node_modules`, so the install step is skipped (no registry access needed).
+- Its data (users, servers, SSH keys, logs) lives in `<app folder>/shared/data`, shared by every release, so a new deploy never starts from an empty panel. Set `PANEL_DATA_DIR` to put it somewhere else.
+- Health check path: `/api/session`.
+
+Put the new panel behind a domain with HTTPS (Domains page) and add `PANEL_SECURE_COOKIES=true` (and `PANEL_SECRET`) in the app's environment. Do not deploy a panel onto the machine that runs the panel doing the deploying: restarting the service ends the deploy part-way through. Use `deploy/install-al2023.sh` for that machine instead.

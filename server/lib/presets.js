@@ -10,7 +10,7 @@
  *
  * `detect` is a POSIX test run inside a fresh checkout (first match wins, so order matters).
  */
-const NPM_INSTALL = 'if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; elif [ -f yarn.lock ] && command -v yarn >/dev/null; then yarn install --frozen-lockfile; elif [ -f pnpm-lock.yaml ] && command -v pnpm >/dev/null; then pnpm install --frozen-lockfile; else npm install --no-audit --no-fund; fi';
+const NPM_INSTALL = 'if [ -n "$(ls -A node_modules 2>/dev/null | head -n 1)" ]; then echo "(the dependencies are committed in node_modules: nothing to download)"; elif [ -f package-lock.json ]; then npm ci --no-audit --no-fund; elif [ -f yarn.lock ] && command -v yarn >/dev/null; then yarn install --frozen-lockfile; elif [ -f pnpm-lock.yaml ] && command -v pnpm >/dev/null; then pnpm install --frozen-lockfile; else npm install --no-audit --no-fund; fi';
 const NPM_BUILD = `if node -e "const s=require('./package.json').scripts;process.exit(s&&s.build?0:1)"; then npm run build; else echo "(no build script - skipping)"; fi`;
 const hasDep = (name) => `grep -q '"${name}"' package.json 2>/dev/null`;
 

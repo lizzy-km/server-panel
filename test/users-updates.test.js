@@ -50,7 +50,8 @@ test('users: change a role; never your own, never the last admin, viewers cannot
   // last-admin rule at the model level (the route blocks self-change first)
   assert.throws(() => app.auth.setRole(ids.admin, 'viewer'), /last admin/);
   assert.equal((await call(viewer, 'POST', '/api/users/role', { id: ids.admin, role: 'viewer' })).status, 403);
-  const audit = (await call(admin, 'GET', '/api/audit?limit=50')).json.entries;
+  let audit = [];
+  for (let i = 0; i < 20; i++) { audit = (await call(admin, 'GET', '/api/audit?limit=50')).json.entries; if (audit.some((e) => e.action === 'user_role')) break; await new Promise((r) => setTimeout(r, 100)); }
   assert.ok(audit.some((e) => e.action === 'user_role' && /viewer -> admin/.test(e.detail)));
 });
 
@@ -60,7 +61,9 @@ test('users: signing someone out everywhere ends their sessions', async () => {
   assert.equal((await call(viewer, 'GET', '/api/session')).json.user, null, 'their cookie no longer works');
   assert.equal((await call(admin, 'POST', '/api/users/signout', { id: ids.admin })).status, 400, 'not your own session');
   assert.equal((await call(admin, 'GET', '/api/users')).json.users.find((u) => u.username === 'viewer').sessions, 0);
-  assert.ok((await call(admin, 'GET', '/api/audit?limit=50')).json.entries.some((e) => e.action === 'user_signout'));
+  let seen = false;
+  for (let i = 0; i < 20 && !seen; i++) { seen = (await call(admin, 'GET', '/api/audit?limit=50')).json.entries.some((e) => e.action === 'user_signout'); if (!seen) await new Promise((r) => setTimeout(r, 100)); } // the audit log is written a moment after the response
+  assert.ok(seen);
 });
 
 test('updates: services that need a restart and the dnf history are read from dnf output', () => {

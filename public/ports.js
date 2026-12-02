@@ -32,4 +32,36 @@ function portUrl(p, host) {
   return `${secure ? 'https' : 'http'}://${hostPart}:${p.hostPort}/`;
 }
 
-if (typeof module !== 'undefined') module.exports = { parsePublishedPorts, portUrl };
+
+// ---- listening sockets (`ss -tulnp`): who can reach them?
+const WELL_KNOWN = { 21: 'FTP', 22: 'SSH', 25: 'SMTP', 53: 'DNS', 80: 'HTTP', 110: 'POP3', 123: 'NTP', 143: 'IMAP', 443: 'HTTPS', 465: 'SMTPS', 587: 'SMTP (submission)', 993: 'IMAPS', 1433: 'SQL Server', 2375: 'Docker API (unencrypted)', 2376: 'Docker API (TLS)', 3000: 'App (3000)', 3306: 'MySQL / MariaDB', 3389: 'Remote Desktop', 5432: 'PostgreSQL', 5900: 'VNC', 6379: 'Redis', 8080: 'HTTP (alternative)', 8443: 'HTTPS (alternative)', 9000: 'App (9000)', 9200: 'Elasticsearch', 11211: 'Memcached', 27017: 'MongoDB' };
+/** Ports that should almost never answer to the whole internet. */
+const SENSITIVE_PORTS = new Set([1433, 2375, 3306, 3389, 5432, 5900, 6379, 9200, 11211, 27017]);
+/** "0.0.0.0:80", "[::]:443", "*:22", "127.0.0.53%lo:53" -> { host, port, scope: 'public' | 'private' | 'local' }. */
+function socketScope(local) {
+  const t = String(local || '');
+  const i = t.lastIndexOf(':');
+  if (i < 0) return { host: t, port: NaN, scope: 'local' };
+  const port = Number(t.slice(i + 1));
+  const host = t.slice(0, i).replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  let scope = 'public';
+  if (/^127\./.test(host) || host === '::1' || host === 'localhost') scope = 'local';
+  else if (/^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host) || /^fe80:/i.test(host)) scope = 'private';
+  return { host: host || '*', port, scope };
+}
+/** One row per (protocol, port, program): the IPv4 and IPv6 listeners of the same program are merged. */
+function mergeSockets(list) {
+  const map = new Map();
+  for (const x of list) {
+    const sc = socketScope(x.local);
+    if (!Number.isInteger(sc.port)) continue;
+    const proto = String(x.proto).replace(/\d+$/, '');
+    const key = `${proto}/${sc.port}/${x.process || ''}/${sc.scope}`;
+    const hit = map.get(key);
+    if (hit) { if (!hit.addresses.includes(sc.host)) hit.addresses.push(sc.host); continue; }
+    map.set(key, { proto, port: sc.port, scope: sc.scope, addresses: [sc.host], process: x.process || '', pid: x.pid, service: WELL_KNOWN[sc.port] || '', sensitive: SENSITIVE_PORTS.has(sc.port) });
+  }
+  return [...map.values()];
+}
+
+if (typeof module !== 'undefined') module.exports = { parsePublishedPorts, portUrl, socketScope, mergeSockets, WELL_KNOWN, SENSITIVE_PORTS };

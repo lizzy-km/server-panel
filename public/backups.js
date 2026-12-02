@@ -38,16 +38,23 @@ function pageBackups() {
       else if (j.last && GRACE[j.schedule.kind] && Date.now() - runDate(j.last.run) > GRACE[j.schedule.kind]) issues.push(`${j.name}: no backup for ${ago(runDate(j.last.run)).replace(' ago', '')}, but it is scheduled ${j.schedule.kind}.`);
       if (j.timer && j.timer.scheduled && !j.timer.active) issues.push(`${j.name}: its schedule timer is not active on the server, so it will not run by itself. Edit the job and save it again.`);
     }
+    // room for the next backups: the volume that holds them
+    const disk = d.disk;
+    if (disk && disk.totalMb) {
+      const freePct = (disk.freeMb / disk.totalMb) * 100;
+      if (freePct < 10 || disk.freeMb < 1024) issues.push(`Only ${fmt.bytes(disk.freeMb * 1048576)} (${freePct.toFixed(0)}%) is free on ${disk.mount}, where the backups are stored. When it fills up, backups start failing.`);
+    }
     const lastAt = d.jobs.map((j) => (j.last ? runDate(j.last.run) : 0)).sort((x, y) => y - x)[0];
     const offsite = d.jobs.filter((j) => j.s3.enabled).length;
-    const strip = d.jobs.length ? h('div', { class: 'strip' }, h('span', { class: 'label' }, `${d.jobs.length} backup job${d.jobs.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `${lastAt ? `last backup ${ago(lastAt)}` : 'nothing backed up yet'} · ${offsite} of ${d.jobs.length} copied off the server`)) : null;
+    const strip = d.jobs.length ? h('div', { class: 'strip' }, h('span', { class: 'label' }, `${d.jobs.length} backup job${d.jobs.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `${lastAt ? `last backup ${ago(lastAt)}` : 'nothing backed up yet'} · ${offsite} of ${d.jobs.length} copied off the server${disk && disk.totalMb ? ` · backups use ${fmt.bytes(disk.usedMb * 1048576)}, ${fmt.bytes(disk.freeMb * 1048576)} free` : ''}`)) : null;
     const cards = d.jobs.map((j) => itemCard({
       title: j.name,
       badge: runBadge(j.last),
       sub: j.last ? `Last backup ${ago(runDate(j.last.run))} · ${fmt.bytes(j.last.bytes || 0)}` : 'Never backed up yet',
       meta: [
         ['Backs up', h('div', {}, j.sources.map((src) => h('div', {}, sourceText(src, apps))))],
-        ['When', h('span', {}, scheduleText(j.schedule), j.timer && j.timer.scheduled && !j.timer.active ? h('span', { class: 'badge bad', style: { marginLeft: '6px' } }, 'timer not active') : null)],
+        ['When', h('span', {}, scheduleText(j.schedule), j.timer && j.timer.scheduled && !j.timer.active ? h('span', { class: 'badge bad', style: { marginLeft: '6px' } }, 'timer not active') : null,
+          j.timer && j.timer.nextWall && j.timer.active ? h('div', { class: 'muted', style: { fontSize: '12px' }, title: `${j.timer.nextWall.replace('T', ' ')} (server time)` }, `next: ${describeNext(new Date(j.timer.nextWall + 'Z'), new Date(j.timer.nowWall + 'Z'))}`) : null)],
         ['Keeps', `${j.keep} backup${j.keep === 1 ? '' : 's'}`],
         ['Off-server copy', j.s3.enabled ? h('span', { class: 'badge ok' }, `S3: ${j.s3.bucket}`) : h('span', { class: 'badge warn', title: 'If the disk or the server is lost, these backups are lost with it. Turn on the S3 copy in Edit.' }, 'none: only on this server')],
       ],
@@ -162,11 +169,25 @@ async function historyDialog(job, done) {
       h('div', {}, m.items.map((it) => h('div', { class: 'row', style: { justifyContent: 'space-between', padding: '3px 0', fontSize: '13px' } },
         h('span', {}, it.type === 'db' ? `Database ${it.source.split(':')[1]}` : it.source, it.status !== 'ok' ? h('span', { class: 'badge bad', style: { marginLeft: '6px' } }, `failed${it.error ? `: ${it.error}` : ''}`) : h('span', { class: 'muted' }, ` ${fmt.bytes(it.bytes)}`)),
         it.status === 'ok' ? h('span', { class: 'row', style: { flexWrap: 'nowrap' } },
+          verifyButton(job, m, it),
           h('a', { class: 'btn sm', style: { textDecoration: 'none', fontSize: '12px', padding: '3px 9px' }, href: withServer(`/api/backups/download?id=${job.id}&run=${m.run}&file=${encodeURIComponent(it.file)}`) }, 'Download'),
           h('button', { class: 'sm', cmd: 'panel: opens the restore options. Nothing runs until you confirm.', onclick: () => restoreDialog(job, m, it) }, 'Restore…')) : null)))))) : h('div', { class: 'empty' }, 'No backups yet. Press “Back up now”.'));
   }
   paint().catch(fail);
   return close;
+}
+
+/** "Verify": the server reads the whole file back (gzip -t) so you know it will restore before you need it. */
+function verifyButton(job, m, it) {
+  const b = h('button', { class: 'sm', cmd: `gzip -t <backup file>   # reads every byte and checks it${/\.tar\.gz$|\.tgz$/.test(it.file) ? '\ntar -tzf <backup file> > /dev/null' : ''}` }, 'Verify');
+  b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Checking…';
+    try {
+      const r = await api('/api/backups/verify', { method: 'POST', body: { id: job.id, run: m.run, file: it.file } });
+      b.replaceWith(h('span', { class: 'badge ' + (r.ok ? 'ok' : 'bad'), title: r.message, style: { whiteSpace: 'normal' } }, r.ok ? '✓ intact' : '✗ damaged'));
+    } catch (e) { fail(e); b.disabled = false; b.textContent = 'Verify'; }
+  };
+  return b;
 }
 
 function restoreDialog(job, m, it) {
