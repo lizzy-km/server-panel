@@ -450,9 +450,10 @@ test('PHP mode as another Linux user: files, storage and artisan belong to the a
 
 test('apps can be created for every framework without commands; viewers see the mode', { skip }, async () => {
   const repo = gitRepo({ 'a.txt': 'x' });
+  const usedPorts = new Set();
   for (const p of P.PRESETS) {
     const body = { name: `fw-${p.id}`.slice(0, 30), framework: p.id, repoUrl: repo.url };
-    if (p.mode === 'service') body.port = await freePort();
+    if (p.mode === 'service') { let port; do { port = await freePort(); } while (usedPorts.has(port)); usedPorts.add(port); body.port = port; } // the OS may hand the same just-closed port out twice
     const r = await st.call('POST', '/api/apps', body);
     assert.equal(r.status, 200, `${p.id}: ${r.raw}`);
     assert.equal(r.json.app.mode, p.mode);
