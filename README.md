@@ -164,6 +164,8 @@ Login methods supported: `mysql_native_password` and `caching_sha2_password` (My
 
 ## Install the panel on Amazon Linux 2023
 
+New to AWS? **[deploy/EC2.md](deploy/EC2.md)** walks through it from launching the instance to HTTPS and backups.
+
 ```bash
 sudo dnf install -y git
 git clone https://github.com/lizzy-km/server-panel && cd server-panel
