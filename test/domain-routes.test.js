@@ -121,6 +121,13 @@ test('routes: real nginx + PHP-FPM + Node + static files behind ONE domain', { s
     assert.equal(test.status, 0, `nginx -t:\n${test.stderr}\n${conf}`);
     procs.push(spawn('nginx', ['-c', `${dir}/nginx.conf`, '-g', 'daemon off;'], { stdio: 'ignore' }));
     for (let i = 0; i < 50; i++) { if ((await curl(`http://127.0.0.1:${nginxPort}/`, 'multi.test')).status) break; await new Promise((r) => setTimeout(r, 100)); }
+    // PHP-FPM and the Node app must be accepting connections too, or the first request can race them under load
+    for (const p of [fpmPort, nodePort]) {
+      for (let i = 0; i < 100; i++) {
+        const up = await new Promise((r) => { const sock = require('net').connect(p, '127.0.0.1', () => { sock.destroy(); r(true); }); sock.on('error', () => r(false)); });
+        if (up) break; await new Promise((r) => setTimeout(r, 100));
+      }
+    }
     const get = (p, extra) => curl(`http://127.0.0.1:${nginxPort}${p}`, 'multi.test', extra);
 
     // / has nothing

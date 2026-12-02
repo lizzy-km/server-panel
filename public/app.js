@@ -1044,8 +1044,9 @@ function pageDocker() {
   const vBox = h('div', { class: 'card', style: { marginTop: '14px' } }), nBox = h('div', { class: 'card', style: { marginTop: '14px' } });
   const rBox = h('div', { class: 'card', style: { marginTop: '14px' } });
   const dBox = h('div', { class: 'card', style: { marginTop: '14px' } });
-  async function dact(id, action) {
-    if (['stop', 'kill', 'rm', 'restart'].includes(action) && !(await confirmDialog(`${action} container?`, id, action))) return;
+  async function dact(id, action, label) {
+    const what = { stop: 'Stop', kill: 'Kill', rm: 'Remove', restart: 'Restart' }[action];
+    if (what && !(await confirmDialog(`${what} ${label || 'this container'}?`, { stop: 'It stops answering until you start it again.', kill: 'It is ended immediately, without a clean shutdown.', rm: 'The container is deleted (its image and named volumes stay).', restart: 'It is unavailable for a moment while it restarts.' }[action], what, action !== 'restart'))) return;
     try { await api('/api/docker/action', { method: 'POST', body: { id, action } }); toast(`${action}: ok`); load(); } catch (e) { fail(e); }
   }
   async function logs(c) {
@@ -1342,6 +1343,69 @@ function pageDocker() {
     loadTab().catch((e) => fail(e)); // only this tab's data: no need to wait for the container overview
   }
   applyTab();
+  // ---- containers: one line each, the everyday actions as buttons, the rest in a menu
+  let lastDocker = null; let cView = 'all'; let imgView = 'all';
+  const cSearch = h('input', { class: 'grow', placeholder: 'Filter by name, image, port…', 'aria-label': 'Filter containers', oninput: () => drawContainers() });
+  const cSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' });
+  const cStrip = h('div', { class: 'strip hidden' });
+  const iSearch = h('input', { class: 'grow', placeholder: 'Filter images…', 'aria-label': 'Filter images', oninput: () => drawImages() });
+  const iSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' });
+  const iStrip = h('div', { class: 'strip hidden' });
+  const problemOf = (c) => (c.state === 'restarting' ? 'restarting again and again' : c.state === 'dead' ? 'dead' : /unhealthy/i.test(c.status || '') ? 'unhealthy' : (c.state === 'exited' && /Exited \((?!0\))\d+\)/.test(c.status || '') ? 'stopped with an error' : ''));
+  const sizeBytes = (t) => { const m = /^([\d.]+)\s*([kKMGT]?B)$/.exec(String(t || '').trim()); return m ? Number(m[1]) * { B: 1, KB: 1e3, kB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 }[m[2]] : 0; };
+  function drawContainers() {
+    const r = lastDocker; if (!r) return;
+    const all = r.containers; const run = all.filter((c) => c.state === 'running'); const bad = all.filter((c) => problemOf(c));
+    cStrip.className = 'strip' + (bad.length ? ' warn' : '');
+    cStrip.replaceChildren(h('span', { class: 'label' }, `${all.length} container${all.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `${run.length} running · ${all.length - run.length} stopped${bad.length ? ` · ${bad.length} with a problem` : ''}`),
+      bad.length && cView !== 'problems' ? h('span', { class: 'grow' }) : null, bad.length && cView !== 'problems' ? h('button', { class: 'sm', onclick: () => { cView = 'problems'; drawContainers(); } }, 'Show them') : null);
+    const VIEWS = [['all', 'All', all.length], ['running', 'Running', run.length], ['stopped', 'Stopped', all.length - run.length], ['problems', 'Problems', bad.length]];
+    cSeg.replaceChildren(...VIEWS.map(([v, label, n]) => h('button', { class: (cView === v ? 'active ' : '') + (v === 'problems' && n ? 'has-failed' : ''), 'aria-pressed': String(cView === v), onclick: () => { cView = v; drawContainers(); } }, label, h('span', { class: 'cnt' }, String(n)))));
+    const pick = { all: () => true, running: (c) => c.state === 'running', stopped: (c) => c.state !== 'running', problems: (c) => !!problemOf(c) }[cView];
+    const q = cSearch.value.trim().toLowerCase();
+    const rank = (c) => (problemOf(c) ? 0 : c.state === 'running' ? 1 : 2);
+    const rows = all.filter((c) => pick(c) && (!q || [c.name, c.image, c.ports, c.state].some((v) => String(v || '').toLowerCase().includes(q)))).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+    cBox.replaceChildren(h('h2', {}, 'Containers'), cStrip, all.length ? h('div', { class: 'toolbar' }, cSeg, cSearch) : null, dataTable({
+      columns: [
+        { key: 'name', label: 'Name', phone: 'title', render: (c) => h('div', {}, h('div', { style: { fontWeight: 600 } }, c.name), h('div', { class: 'muted mono', style: { fontSize: '11.5px', overflowWrap: 'anywhere' } }, c.image)) },
+        { key: 'state', label: 'State', render: (c) => { const pr = problemOf(c); return h('div', {}, h('span', { class: 'badge ' + (pr ? 'bad' : c.state === 'running' ? 'ok' : c.state === 'exited' ? '' : 'warn') }, pr || c.state), h('div', { class: 'muted', style: { fontSize: '12px', whiteSpace: 'normal', maxWidth: '170px', marginTop: '3px' } }, c.status)); } },
+        { key: 'cpu', label: 'CPU', num: true, phone: 'hide' }, { key: 'mem', label: 'Memory', num: true, phone: 'hide' }, { key: 'ports', label: 'Ports', render: (c) => portCell(c.ports, c) },
+      ],
+      rows, empty: all.length ? 'No container matches' : h('div', {}, h('p', {}, 'No containers yet.'), h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Run an image with the form, or manage several containers together on the Compose page.'), isAdmin ? h('button', { class: 'primary', onclick: () => createContainer() }, 'Create your first container') : null),
+      rowActions: isAdmin ? (c) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+        h('button', { class: 'sm', cmd: `docker logs --tail 500 --timestamps ${c.name}`, onclick: () => logs(c) }, 'Logs'),
+        ['running', 'restarting'].includes(c.state) ? h('button', { class: 'sm', cmd: `docker restart ${c.name}`, onclick: () => dact(c.id, 'restart', c.name) }, 'Restart') : h('button', { class: 'sm primary', cmd: `docker start ${c.name}`, onclick: () => dact(c.id, 'start', c.name) }, 'Start'),
+        actionMenu([
+          c.state === 'running' ? { label: 'Stats', cmd: `docker stats ${c.name}   # refreshed every 2 s\\ndocker top ${c.name}`, onclick: () => statsModal(c) } : null,
+          c.state === 'running' && state.features.exec ? { label: 'Shell', cmd: `docker exec ${c.name} sh -c "<what you type>"`, onclick: () => shellModal(c) } : null,
+          { label: 'Limits & restart policy', cmd: `docker inspect ${c.name}   # then: docker update --memory/--cpus/--restart …`, onclick: () => limitsModal(c) },
+          ['running', 'restarting'].includes(c.state) ? { label: 'Stop…', cls: 'danger', cmd: `docker stop ${c.name}`, onclick: () => dact(c.id, 'stop', c.name) } : { label: 'Remove…', cls: 'danger', cmd: `docker rm ${c.name}   # removes the stopped container (not its image)`, onclick: () => dact(c.id, 'rm', c.name) },
+        ], 'More container actions')) : undefined,
+    }));
+  }
+  // ---- images: which ones containers use, which are leftovers
+  function drawImages() {
+    const r = lastDocker; if (!r) return;
+    const used = new Set(r.containers.map((c) => c.image));
+    const inUse = (i) => used.has(`${i.repo}:${i.tag}`) || (i.tag === 'latest' && used.has(i.repo)) || [...used].some((u) => u && /^[0-9a-f]{6,}$/.test(u) && i.id.startsWith(u));
+    const rows = r.images.map((i) => ({ ...i, bytes: sizeBytes(i.size), dangling: i.repo === '<none>', used: inUse(i) }));
+    const unused = rows.filter((i) => !i.used); const total = rows.reduce((n, i) => n + i.bytes, 0); const reclaim = unused.reduce((n, i) => n + i.bytes, 0);
+    iStrip.className = 'strip';
+    iStrip.replaceChildren(h('span', { class: 'label' }, `${rows.length} image${rows.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `${fmt.bytes(total, 1)} on disk · ${unused.length} not used by a container${unused.length ? ` (about ${fmt.bytes(reclaim, 1)})` : ''}`),
+      unused.length ? h('span', { class: 'grow' }) : null, unused.length && isAdmin ? h('button', { class: 'sm', cmd: 'docker image prune -a   # opens Cleanup: you choose what goes', onclick: () => { tab = 'cleanup'; applyTab(); try { localStorage.setItem('panel-docker-tab', 'cleanup'); } catch { /* ignore */ } loadTab().catch(fail); } }, 'Clean up…') : null);
+    const VIEWS = [['all', 'All', rows.length], ['used', 'In use', rows.length - unused.length], ['unused', 'Not in use', unused.length]];
+    iSeg.replaceChildren(...VIEWS.map(([v, label, n]) => h('button', { class: imgView === v ? 'active' : '', 'aria-pressed': String(imgView === v), onclick: () => { imgView = v; drawImages(); } }, label, h('span', { class: 'cnt' }, String(n)))));
+    const q = iSearch.value.trim().toLowerCase();
+    const shown = rows.filter((i) => (imgView === 'all' || (imgView === 'used' ? i.used : !i.used)) && (!q || `${i.repo}:${i.tag} ${i.id}`.toLowerCase().includes(q))).sort((a, b) => b.bytes - a.bytes);
+    iBox.replaceChildren(h('h2', {}, 'Images'), iStrip, rows.length ? h('div', { class: 'toolbar' }, iSeg, iSearch) : null, dataTable({
+      columns: [{ key: 'repo', label: 'Image', phone: 'title', render: (i) => h('span', {}, i.dangling ? h('span', { class: 'muted' }, '<untagged>') : `${i.repo}:${i.tag}`, ' ', i.used ? h('span', { class: 'badge ok', title: 'A container uses it' }, 'in use') : (i.dangling ? h('span', { class: 'badge warn', title: 'No name or tag: usually a leftover of a rebuilt image' }, 'leftover') : null)) },
+        { key: 'id', label: 'ID', phone: 'hide', render: (i) => h('span', { class: 'mono' }, i.id) }, { key: 'size', label: 'Size', num: true }, { key: 'created', label: 'Created', phone: 'hide' }],
+      rows: shown, empty: rows.length ? 'No image matches' : h('div', {}, h('p', {}, 'No images on this server yet.'), isAdmin ? h('button', { class: 'primary', onclick: createImage }, 'Pull or build an image') : null),
+      rowActions: isAdmin ? (i) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
+        h('button', { class: 'sm', cmd: `docker run -d ${i.repo}:${i.tag}   # opens the Create container form`, onclick: () => createContainer(i.repo && i.repo !== '<none>' ? `${i.repo}:${i.tag}` : i.id) }, 'Run'),
+        h('button', { class: 'sm danger', cmd: `docker rmi ${i.repo}:${i.tag}`, onclick: () => removeImage(i) }, 'Remove')) : undefined,
+    }));
+  }
   async function load() {
     const r = await api('/api/docker');
     if (!r.available) {
@@ -1355,29 +1419,7 @@ function pageDocker() {
       tabsBar.style.display = 'none'; for (const [, , box] of TABS) box.style.display = box === cBox ? '' : 'none'; return;
     }
     tabsBar.style.display = ''; applyTab();
-    const containerActions = (c) => h('span', { class: 'row', style: { gap: '4px', flexWrap: 'wrap', marginTop: '5px' } },
-        isAdmin ? h('button', { class: 'sm', cmd: `docker inspect ${c.name}   # then: docker update --memory/--cpus/--restart …`, onclick: () => limitsModal(c) }, 'Limits') : null,
-        c.state === 'running' ? h('button', { class: 'sm', cmd: `docker stats ${c.name}   # refreshed every 2 s` + (isAdmin ? `\ndocker top ${c.name}` : ''), onclick: () => statsModal(c) }, 'Stats') : null,
-        c.state === 'running' && isAdmin && state.features.exec ? h('button', { class: 'sm', cmd: `docker exec ${c.name} sh -c "<what you type>"`, onclick: () => shellModal(c) }, 'Shell') : null,
-        isAdmin ? h('button', { class: 'sm', cmd: `docker logs --tail 500 --timestamps ${c.name}`, onclick: () => logs(c) }, 'Logs') : null,
-        ...(isAdmin ? (c.state === 'running' ? [h('button', { class: 'sm', cmd: `docker restart ${c.name}`, onclick: () => dact(c.id, 'restart') }, 'Restart'), h('button', { class: 'sm danger', cmd: `docker stop ${c.name}`, onclick: () => dact(c.id, 'stop') }, 'Stop')]
-          : [h('button', { class: 'sm', cmd: `docker start ${c.name}`, onclick: () => dact(c.id, 'start') }, 'Start'), h('button', { class: 'sm danger', cmd: `docker rm ${c.name}   # removes the stopped container (not its image)`, onclick: () => dact(c.id, 'rm') }, 'Remove')]) : []));
-    cBox.replaceChildren(h('h2', {}, `Containers (${r.containers.length})`), dataTable({
-      columns: [
-        { key: 'name', label: 'Name', render: (c) => h('div', {}, h('div', { style: { fontWeight: 600 } }, c.name), containerActions(c)) },
-        { key: 'image', label: 'Image' },
-        { key: 'state', label: 'State', render: (c) => h('div', {}, h('span', { class: 'badge ' + (c.state === 'running' ? 'ok' : c.state === 'exited' ? '' : 'warn') }, c.state), h('div', { class: 'muted', style: { fontSize: '12px', whiteSpace: 'normal', maxWidth: '150px', marginTop: '3px' } }, c.status)) },
-        { key: 'cpu', label: 'CPU', num: true }, { key: 'mem', label: 'Memory', num: true }, { key: 'ports', label: 'Ports', render: (c) => portCell(c.ports, c) },
-      ],
-      rows: r.containers, empty: 'No containers',
-    }));
-    iBox.replaceChildren(h('h2', {}, `Images (${r.images.length})`), dataTable({
-      columns: [{ key: 'repo', label: 'Repository' }, { key: 'tag', label: 'Tag' }, { key: 'id', label: 'ID' }, { key: 'size', label: 'Size', num: true }, { key: 'created', label: 'Created' }],
-      rows: r.images, empty: 'No images',
-      rowActions: isAdmin ? (i) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
-        h('button', { class: 'sm', cmd: `docker run -d ${i.repo}:${i.tag}   # opens the Create container form`, onclick: () => createContainer(i.repo && i.repo !== '<none>' ? `${i.repo}:${i.tag}` : i.id) }, 'Run'),
-        h('button', { class: 'sm danger', cmd: `docker rmi ${i.repo}:${i.tag}`, onclick: () => removeImage(i) }, 'Remove')) : undefined,
-    }));
+    lastDocker = r; drawContainers(); drawImages();
     tabBtns.containers.textContent = `Containers (${r.containers.length})`; tabBtns.images.textContent = `Images (${r.images.length})`;
     await loadTab();
   }
