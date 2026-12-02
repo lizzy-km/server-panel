@@ -1,0 +1,45 @@
+'use strict';
+/** A small fake of the parts of the Cloudflare API the panel uses (zones, DNS records, Email Routing), for tests and UI checks. */
+const http = require('http');
+
+function startFakeCloudflare(TOKEN, state) {
+  let server;
+  return new Promise((res) => {
+    server = http.createServer((req, rs) => {
+      let body = ''; req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const cfState = state;
+        const u = new URL(req.url, 'http://x'); const p = u.pathname; const b = body ? JSON.parse(body) : null;
+        cfState.hits.push(`${req.method} ${p}`);
+        const send = (code, result, extra = {}) => { rs.writeHead(code, { 'content-type': 'application/json' }); rs.end(JSON.stringify(code < 300 ? { success: true, result, ...extra } : { success: false, errors: [{ code: 1000, message: result }] })); };
+        if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, 'Invalid token');
+        if (p === '/user/tokens/verify') return send(200, { status: 'active' });
+        if (p === '/zones') return send(200, [{ id: 'z1', name: 'example.com', status: 'active', account: { id: 'acc1' }, name_servers: ['ann.ns.cloudflare.com', 'bob.ns.cloudflare.com'] }], { result_info: { total_pages: 1 } });
+        if (p === '/zones/z1') return send(200, { id: 'z1', name: 'example.com', account: { id: 'acc1' } });
+        if (p === '/zones/z1/dns_records' && req.method === 'GET') return send(200, cfState.records, { result_info: { total_pages: 1 } });
+        if (p === '/zones/z1/dns_records' && req.method === 'POST') { const r = { id: 'r' + cfState.seq++, ...b }; cfState.records.push(r); return send(200, r); }
+        const rm = p.match(/^\/zones\/z1\/dns_records\/(\w+)$/);
+        if (rm) {
+          const i = cfState.records.findIndex((r) => r.id === rm[1]); if (i < 0) return send(404, 'Record not found');
+          if (req.method === 'DELETE') { cfState.records.splice(i, 1); return send(200, { id: rm[1] }); }
+          cfState.records[i] = { id: rm[1], ...b }; return send(200, cfState.records[i]);
+        }
+        if (p === '/zones/z1/email/routing' && req.method === 'GET') return send(200, { enabled: cfState.enabled, status: cfState.enabled ? 'ready' : 'unconfigured', name: 'example.com' });
+        if (p === '/zones/z1/email/routing/dns') { cfState.enabled = true; return send(200, {}); }
+        if (p === '/zones/z1/email/routing/rules/catch_all') { if (req.method === 'PUT') cfState.catchAll = b; return send(200, cfState.catchAll || { matchers: [{ type: 'all' }], actions: [{ type: 'drop' }], enabled: false }); }
+        if (p === '/zones/z1/email/routing/rules' && req.method === 'GET') return send(200, cfState.rules, { result_info: { total_pages: 1 } });
+        if (p === '/zones/z1/email/routing/rules' && req.method === 'POST') { const r = { id: 'm' + cfState.seq++, ...b }; cfState.rules.push(r); return send(200, r); }
+        const mr = p.match(/^\/zones\/z1\/email\/routing\/rules\/(\w+)$/);
+        if (mr) { const i = cfState.rules.findIndex((r) => r.id === mr[1]); if (i < 0) return send(404, 'no rule'); if (req.method === 'DELETE') { cfState.rules.splice(i, 1); return send(200, {}); } cfState.rules[i] = { id: mr[1], ...b }; return send(200, cfState.rules[i]); }
+        if (p === '/accounts/acc1/email/routing/addresses' && req.method === 'GET') return send(200, cfState.addresses, { result_info: { total_pages: 1 } });
+        if (p === '/accounts/acc1/email/routing/addresses' && req.method === 'POST') { const a = { id: 'a' + cfState.seq++, email: b.email, verified: false }; cfState.addresses.push(a); return send(200, a); }
+        const ar = p.match(/^\/accounts\/acc1\/email\/routing\/addresses\/(\w+)$/);
+        if (ar && req.method === 'DELETE') { cfState.addresses = cfState.addresses.filter((a) => a.id !== ar[1]); return send(200, {}); }
+        return send(404, 'Not found: ' + p);
+      });
+    });
+    server.listen(0, '127.0.0.1', () => res({ server, port: server.address().port }));
+  });
+}
+const newState = () => ({ records: [], rules: [], addresses: [], enabled: false, seq: 1, hits: [] });
+module.exports = { startFakeCloudflare, newState };

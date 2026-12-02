@@ -120,6 +120,16 @@ Renewal is automatic through the `certbot-renew.timer` the panel installs (twice
 Requirements on the managed server: the SSH user needs **passwordless sudo** (default for `ec2-user`) for services, nginx and certbot; ports 80/443 open in the security group; DNS pointing at the instance (Elastic IP recommended).
 `PANEL_PHP_SOCKET` (default `unix:/run/php-fpm/www.sock`) sets the PHP-FPM socket nginx talks to. `PANEL_ENABLE_LOCAL` (managing the panel's own host with the limited sudoers rules from `--manage-local`) does not cover deploy/domains, which need broader sudo: manage hosts over SSH instead.
 
+## DNS & Email (domain control)
+
+**DNS & Email** (admin only) manages the DNS of your domains from the panel, like Cloudflare's own dashboard, for the zones of a connected provider account. Cloudflare is supported today; the provider code (`server/lib/dnsprovider.js`) is a small interface so another DNS or mail provider can be added.
+
+1. **Connect an account.** Create a Cloudflare API token (My Profile → API Tokens → *Edit zone DNS* template, plus *Zone · Email Routing Rules · Edit* and *Account · Email Routing Addresses · Edit* for mail) and paste it. It is checked with Cloudflare, then stored encrypted (like server passwords) and never shown again or written to the audit log.
+2. **DNS records.** List, add, edit and delete A, AAAA, CNAME, TXT, MX, NS, SRV and CAA records with per-type validation.
+3. **Subdomain → app.** Type a name (`shop`), choose what answers there (an app, a port, PHP, static files, a redirect) and the panel creates the DNS record pointing at this server, the nginx site and reloads nginx. If the nginx site cannot be created, the DNS record it just made is removed again. An existing record that points elsewhere is only replaced after you confirm. Get the HTTPS certificate from the domain's page once DNS has spread.
+4. **Email forwarding** (Cloudflare Email Routing). Turn it on (Cloudflare adds the MX, SPF and DKIM records), then add rules like `info@example.com → you@gmail.com`, pause or delete them, and choose what happens to every other address. Each destination must be confirmed once from a link Cloudflare emails; the panel asks for it and tells you when a destination is still waiting. This forwards mail only; it does not send it.
+5. **Health.** Checks nameservers, where the domain points, MX, SPF, DMARC, DKIM and CAA, and offers a one-click *Add record* for what is missing.
+
 ## Databases
 
 **Databases** manages MariaDB and PostgreSQL on the server with buttons only: install, create a database (with its own user and a generated password shown once), give or remove a user's access, set a new password, export (compressed, downloadable), import (replaces the database after saving a safety copy, and restores it automatically if the file is bad), and "Use in app", which writes the connection settings into an app's `.env`/environment. Destructive actions require typing the name back.
@@ -290,3 +300,7 @@ Server Panel is a normal Node.js project, so a panel can deploy another panel on
 The new panel's first-run **setup token** is printed in its log (the setup screen shows the exact command for your case). Easier: add `PANEL_SETUP_TOKEN=<10 to 128 letters, digits or . _ ~ ->` to the app's environment before the first start, and that is the token you type.
 
 Put the new panel behind a domain with HTTPS (Domains page) and add `PANEL_SECURE_COOKIES=true` (and `PANEL_SECRET`) in the app's environment. Do not deploy a panel onto the machine that runs the panel doing the deploying: restarting the service ends the deploy part-way through. Use `deploy/install-al2023.sh` for that machine instead.
+
+## License
+
+Server Panel is free software under the **GNU General Public License v3.0** (see [LICENSE](LICENSE)): you may use, study, change and share it, and anything you distribute based on it must stay under the same license. The vendored packages above keep their own (GPL-compatible) licenses.

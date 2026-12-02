@@ -76,7 +76,7 @@ const fmt = {
 
 const level = (p, warn = 75, bad = 90) => (p >= bad ? 'bad' : p >= warn ? 'warn' : '');
 
-const GLOBAL_API = /^\/api\/(session|setup|login|logout|account|users|audit|servers|alerts\/thresholds|mysql)/;
+const GLOBAL_API = /^\/api\/(session|setup|login|logout|account|users|audit|servers|alerts\/thresholds|mysql|dns\/(accounts|zones|records)|mail)/;
 function withServer(path) {
   if (!state.server || GLOBAL_API.test(path)) return path;
   return path + (path.includes('?') ? '&' : '?') + 'server=' + encodeURIComponent(state.server);
@@ -93,7 +93,7 @@ async function api(path, { method = 'GET', body, raw } = {}) {
   if (res.status === 401 && state.user && !path.startsWith('/api/login')) { state.user = null; render(); }
   if (res.status === 404 && data && data.error === 'No such API endpoint') throw new Error('This page is newer than the panel program running on your computer or server. Close the panel completely and start it again (Start Server Panel.bat), then reload this page with Ctrl+F5.');
   if (res.status === 404 && data && data.error === 'Not found' && /^\/api\/(sites\/(diagnose|fix-fpm-socket|inspect-folder)|security|backups|db\/|cheat)/.test(path)) throw new Error('The panel program is older than this page. Close the panel completely and start it again (Start Server Panel.bat), then reload this page with Ctrl+F5.');
-  if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
+  if (!res.ok) { const err = new Error((data && data.error) || `Request failed (${res.status})`); if (data && data.reason) err.reason = data.reason; throw err; }
   return data;
 }
 
@@ -303,6 +303,7 @@ const ICONS = {
   files: [['path', { d: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z' }]],
   terminal: [['polyline', { points: '4 17 10 11 4 5' }], ['line', { x1: 12, y1: 19, x2: 20, y2: 19 }]],
   deploy: [['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }], ['polyline', { points: '17 8 12 3 7 8' }], ['line', { x1: 12, y1: 3, x2: 12, y2: 15 }]],
+  dns: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M3 12h18' }], ['path', { d: 'M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18' }]],
   domains: [['path', { d: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71' }], ['path', { d: 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71' }]],
   docker: [['path', { d: 'M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z' }], ['polyline', { points: '3.27 6.96 12 12.01 20.73 6.96' }], ['line', { x1: 12, y1: 22.08, x2: 12, y2: 12 }]],
   compose: [['polygon', { points: '12 2 2 7 12 12 22 7 12 2' }], ['polyline', { points: '2 17 12 22 22 17' }], ['polyline', { points: '2 12 12 17 22 12' }]],
@@ -347,6 +348,7 @@ const NAV = [
   { id: 'terminal', label: 'Terminal', icon: 'terminal', group: 'system', admin: true, page: () => pageTerminal() },
   { id: 'deploy', label: 'Deploy', icon: 'deploy', group: 'apps', page: () => pageDeploy() },
   { id: 'domains', label: 'Domains', icon: 'domains', group: 'apps', page: () => pageDomains() },
+  { id: 'dns', label: 'DNS & Email', icon: 'dns', group: 'apps', admin: true, page: () => pageDns() },
   { id: 'docker', label: 'Docker', icon: 'docker', group: 'containers', page: () => pageDocker() },
   { id: 'compose', label: 'Compose', icon: 'compose', group: 'containers', page: () => pageCompose() },
   { id: 'databases', label: 'Databases', icon: 'databases', group: 'data', admin: true, page: () => pageDatabases() },
