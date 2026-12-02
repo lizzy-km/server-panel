@@ -1220,7 +1220,15 @@ function pageDocker() {
         h('button', { class: 'sm', cmd: 'docker container prune -f   # removes every stopped container', onclick: async () => { if (await confirmDialog('Remove stopped containers?', `Removes every container that is not running. Reclaimable: ${reclaimOf('Containers')}.`, 'Remove')) doPrune({ target: 'containers' }, 'Containers'); } }, 'Prune containers'),
         h('button', { class: 'sm', cmd: 'docker builder prune -f   # build cache', onclick: async () => { if (await confirmDialog('Remove build cache?', `Next builds will be slower once. Reclaimable: ${reclaimOf('Build Cache')}.`, 'Remove')) doPrune({ target: 'builder' }, 'Build cache'); } }, 'Prune build cache'),
         h('button', { class: 'sm danger', cmd: 'docker system prune -f [-a]   # volumes and build cache are separate options', onclick: systemCleanup }, 'System cleanup…')) : null),
-      dataTable({ columns: [{ key: 'type', label: 'Type' }, { key: 'total', label: 'Total', num: true }, { key: 'active', label: 'Active', num: true }, { key: 'size', label: 'Size', num: true }, { key: 'reclaimable', label: 'Reclaimable', num: true }], rows: usage, empty: 'No data' }));
+      (() => {
+        const bytes = (t) => { const m = /^([\d.]+)\s*([kKMGT]?B)/.exec(String(t || '').trim()); return m ? Number(m[1]) * { B: 1, KB: 1e3, kB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 }[m[2]] : 0; };
+        const total = usage.reduce((n, u) => n + bytes(u.size), 0); const rec = usage.reduce((n, u) => n + bytes(u.reclaimable), 0);
+        // how risky it is to clean each kind of thing
+        const RISK = { 'Build Cache': ['ok', 'safe', 'Only slows the next build once.'], Images: ['warn', 'check', 'Unused images are downloaded again when needed; “dangling” ones are plain leftovers.'], Containers: ['warn', 'check', 'Stopped containers lose their writable layer (not their volumes).'], 'Local Volumes': ['bad', 'careful', 'Volumes hold data such as databases and uploads: deleting them is permanent.'] };
+        return h('div', {}, h('div', { class: 'strip' + (rec > 2e9 ? ' warn' : '') }, h('span', { class: 'label' }, `${fmt.bytes(total, 1)} used by Docker`), h('span', { class: 'muted' }, rec ? `about ${fmt.bytes(rec, 1)} could be reclaimed` : 'nothing to reclaim right now')),
+          dataTable({ columns: [{ key: 'type', label: 'Type', phone: 'title', render: (u) => h('span', {}, u.type, ' ', RISK[u.type] ? h('span', { class: 'badge ' + RISK[u.type][0], title: RISK[u.type][2] }, RISK[u.type][1]) : null) }, { key: 'total', label: 'Total', num: true, phone: 'hide' }, { key: 'active', label: 'Active', num: true, phone: 'hide' }, { key: 'size', label: 'Size', num: true }, { key: 'reclaimable', label: 'Reclaimable', num: true }], rows: usage, empty: 'No data' }),
+          h('div', { class: 'muted', style: { fontSize: '12.5px', marginTop: '8px' } }, 'Safe means nothing you care about is lost. Check means something is downloaded or rebuilt later. Careful means data is deleted for good.'));
+      })());
   }
   const sizeText = (b) => { if (!b) return ''; for (const [u, f] of [['g', 1024 ** 3], ['m', 1024 ** 2], ['k', 1024]]) if (b % f === 0) return `${b / f}${u}`; return String(b); };
   async function limitsModal(c) {
