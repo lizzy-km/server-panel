@@ -355,3 +355,5 @@ button.star.on svg, .star.on svg { fill: #f5b301; stroke: #f5b301; }
 .tmeta { font-size: 12px; margin-top: 4px; }
 .termbar select { max-width: 150px; }
 .logview.nowrap .ll { white-space: pre; overflow-wrap: normal; }
+
+.bad-text { color: #f87171; }
