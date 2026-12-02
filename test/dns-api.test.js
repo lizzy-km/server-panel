@@ -187,7 +187,8 @@ test('removing the account forgets the token; changes are in the audit log witho
   assert.equal((await call(admin, 'DELETE', `/api/dns/accounts?id=${acc}`)).status, 200);
   assert.equal((await call(admin, 'GET', '/api/dns/accounts')).json.accounts.length, 0);
   assert.equal((await call(admin, 'GET', `/api/dns/records?account=${acc}&zone=${zone}`)).status, 404);
-  const log = fs.readFileSync(path.join(dir, 'audit.log'), 'utf8');
+  let log = '';
+  for (let i = 0; i < 40; i++) { log = fs.readFileSync(path.join(dir, 'audit.log'), 'utf8'); if (log.includes('dns_account_remove')) break; await new Promise((r) => setTimeout(r, 50)); } // the audit log is written asynchronously
   for (const a of ['dns_account_add', 'dns_record_create', 'dns_subdomain', 'mail_rule', 'dns_account_remove']) assert.ok(log.includes(a), a);
   assert.ok(!log.includes(TOKEN));
 });
