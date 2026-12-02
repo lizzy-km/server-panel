@@ -446,12 +446,26 @@ function pageHeader(title, sub, ...right) {
 }
 
 // ---------------------------------------------------------------- auth screens
+/** "Where do I find the setup token?": the answer depends on how this panel was started. */
+function setupTokenHelp() {
+  const { how, unit } = state.setupHelp || {};
+  const cmd = (text) => h('div', { class: 'row', style: { gap: '6px', margin: '4px 0', flexWrap: 'nowrap' } }, h('code', { class: 'mono', style: { overflowWrap: 'anywhere', flex: '1 1 auto' } }, text),
+    h('button', { type: 'button', class: 'sm', onclick: async () => { try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { toast('Select the text and copy it'); } } }, 'Copy'));
+  const body = how === 'env' ? [h('p', {}, 'This panel was started with a token chosen by its owner: the value of the ', h('code', {}, 'PANEL_SETUP_TOKEN'), ' setting. Ask whoever deployed it, or look at the app’s environment variables on the Deploy page.')]
+    : how === 'systemd' ? [h('p', {}, 'The token is in the panel’s log on the server. Run this on the server:'), cmd(`sudo journalctl -u ${unit} --no-pager -n 100 -o cat | grep "Setup token"`), h('p', { class: 'muted' }, 'Deployed with another panel? Open that panel’s Logs page, pick the service ', h('b', {}, unit), ' and search for “Setup token”.')]
+      : how === 'docker' ? [h('p', {}, 'The token is in the container’s log. Run this where Docker runs:'), cmd('docker compose logs panel | grep -i "setup token"'), h('p', { class: 'muted' }, 'Not using compose? ', h('code', {}, 'docker logs <container> | grep -i "setup token"'))]
+        : [h('p', {}, 'The token is printed in the window or terminal where the panel was started, in a line that says ', h('b', {}, 'Setup token:'), '. Using “Start Server Panel”? The page opens with the token already filled in.')];
+  return h('details', { class: 'sec', style: { marginTop: '8px' } }, h('summary', {}, 'Where do I find the setup token?'), h('div', { class: 'sec-body', style: { fontSize: '13px' } }, ...body,
+    how === 'env' ? null : h('p', { class: 'muted' }, 'A new token is created every time the panel starts, until the first admin exists. If you lost it, restart the panel and read the new one.')));
+}
+
 function authScreen(setup) {
   const err = h('div', { class: 'err', role: 'alert' });
   const user = h('input', { id: 'u', autocomplete: 'username', required: true });
   const pass = h('input', { id: 'p', type: 'password', autocomplete: setup ? 'new-password' : 'current-password', required: true });
   const fromUrl = (location.hash.match(/^#setup=([A-Za-z0-9]+)$/) || [])[1] || '';
-  const token = setup ? h('input', { id: 't', autocomplete: 'off', required: true, value: fromUrl, placeholder: 'Printed in the server console' }) : null;
+  const help = (state.setupHelp || {}).how;
+  const token = setup ? h('input', { id: 't', autocomplete: 'off', required: true, value: fromUrl, placeholder: help === 'env' ? 'The value you set as PANEL_SETUP_TOKEN' : 'Printed when the panel started' }) : null;
   if (fromUrl) history.replaceState(null, '', location.pathname); // the token is single use; do not leave it in the address bar
   const code = h('input', { id: 'c', autocomplete: 'one-time-code', inputmode: 'text', placeholder: '123456 or a recovery code' });
   const codeBox = h('div', { class: 'field hidden' }, h('label', { for: 'c' }, 'Code from your authenticator app'), code);
@@ -468,7 +482,7 @@ function authScreen(setup) {
   },
     h('div', { class: 'field' }, h('label', { for: 'u' }, 'Username'), user),
     h('div', { class: 'field' }, h('label', { for: 'p' }, 'Password'), pass), codeBox,
-    token ? (fromUrl ? h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '10px' } }, '✓ Setup token filled in automatically.') : h('div', { class: 'field' }, h('label', { for: 't' }, 'Setup token'), token)) : null,
+    token ? (fromUrl ? h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '10px' } }, '✓ Setup token filled in automatically.') : h('div', { class: 'field' }, h('label', { for: 't' }, 'Setup token'), token, setupTokenHelp())) : null,
     err, btn);
   return h('div', { class: 'auth' }, h('div', { class: 'card' },
     h('h1', {}, setup ? 'Welcome — set up your panel' : 'Server Panel'),
@@ -2524,7 +2538,7 @@ function pageAudit() {
   try { const t = localStorage.getItem('panel-theme'); if (t) document.documentElement.dataset.theme = t; } catch { /* ignore */ }
   try {
     const s = await api('/api/session');
-    state.user = s.user; state.setupRequired = s.setupRequired; state.features = s.features; state.version = s.version;
+    state.user = s.user; state.setupRequired = s.setupRequired; state.setupHelp = s.setupHelp || null; state.features = s.features; state.version = s.version;
     if (s.user && !s.version) toast('The panel program is old (it does not report a version). Close it and start it again so the new features work.', true);
     if (s.user) await loadServers();
   } catch (e) { toast(e.message, true); }

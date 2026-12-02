@@ -287,4 +287,6 @@ Server Panel is a normal Node.js project, so a panel can deploy another panel on
 - Its data (users, servers, SSH keys, logs) lives in `<app folder>/shared/data`, shared by every release, so a new deploy never starts from an empty panel. Set `PANEL_DATA_DIR` to put it somewhere else.
 - Health check path: `/api/session`.
 
+The new panel's first-run **setup token** is printed in its log (the setup screen shows the exact command for your case). Easier: add `PANEL_SETUP_TOKEN=<10 to 128 letters, digits or . _ ~ ->` to the app's environment before the first start, and that is the token you type.
+
 Put the new panel behind a domain with HTTPS (Domains page) and add `PANEL_SECURE_COOKIES=true` (and `PANEL_SECRET`) in the app's environment. Do not deploy a panel onto the machine that runs the panel doing the deploying: restarting the service ends the deploy part-way through. Use `deploy/install-al2023.sh` for that machine instead.

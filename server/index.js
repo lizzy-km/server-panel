@@ -1,5 +1,6 @@
 'use strict';
 const http = require('http');
+const fs = require('fs');
 const path = require('path');
 const { loadConfig } = require('./config');
 const { JsonStore, AuditLog } = require('./lib/store');
@@ -46,7 +47,7 @@ function createApp(overrides = {}) {
     users: [], sessions: {}, servers: [], apps: [], sites: [], deploys: [], laravel: [], registries: [], filePins: {}, settings: { alerts: { cpu: 90, mem: 90, disk: 90 } },
   });
   const audit = new AuditLog(path.join(config.dataDir, 'audit.log'));
-  const auth = new Auth(store, { sessionHours: config.sessionHours });
+  const auth = new Auth(store, { sessionHours: config.sessionHours, setupToken: config.setupToken });
   const vault = new Vault(config.dataDir, config.secret);
   auth.vault = vault;
   const servers = new ServerRegistry({ store, vault, config });
@@ -89,8 +90,16 @@ function createApp(overrides = {}) {
     try { const sha = require('child_process').execFileSync('git', ['-C', path.join(__dirname, '..'), 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); if (sha) v += ` · ${sha}`; } catch { /* not a git checkout */ }
     return v;
   })();
+  // where the first-run token can be found, so the setup screen can say so (only while setup is open)
+  const runtimeHow = (() => {
+    if (config.setupToken) return { how: 'env' };
+    try { const m = /([A-Za-z0-9@._-]+\.service)/.exec(fs.readFileSync('/proc/self/cgroup', 'utf8')); if (m && process.env.INVOCATION_ID) return { how: 'systemd', unit: m[1].replace(/\.service$/, '') }; } catch { /* not systemd, or not Linux */ }
+    try { if (fs.existsSync('/.dockerenv')) return { how: 'docker' }; } catch { /* ignore */ }
+    return { how: 'terminal' };
+  })();
   route('GET', '/api/session', 'public', async (ctx) => ({
     setupRequired: auth.needsSetup(),
+    setupHelp: auth.needsSetup() ? runtimeHow : undefined,
     user: ctx.user ? auth.publicUser(ctx.user) : null,
     features: { exec: config.enableExec, local: config.enableLocal, vault: vault.source },
     version: appVersion,
@@ -1200,7 +1209,9 @@ function main() {
     console.log(`Managing ${app.servers.records.length} remote server(s)${app.config.enableLocal ? ' + this host' : ''}; secrets encrypted with ${app.vault.source === 'env' ? 'PANEL_SECRET' : 'data/master.key'}`);
     if (app.auth.needsSetup()) {
       console.log('\nFirst run: open the panel and create the admin account.');
-      console.log(`Setup token: ${app.auth.ensureSetupToken()}\n`);
+      if (app.config.setupToken) console.log('Setup token: the value of PANEL_SETUP_TOKEN\n');
+      else console.log(`Setup token: ${app.auth.ensureSetupToken()}\n`);
+      if (app.config.setupTokenInvalid) console.warn('PANEL_SETUP_TOKEN is ignored: use 10 to 128 letters, digits and . _ ~ -');
     }
     if (host !== '127.0.0.1' && host !== 'localhost' && !app.config.secureCookies) {
       console.warn('WARNING: panel is network-exposed without HTTPS cookies. Put it behind a TLS reverse proxy and set PANEL_SECURE_COOKIES=true.');

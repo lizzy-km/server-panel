@@ -27,6 +27,9 @@ function loadConfig(env = process.env) {
     enableExec: bool(env.PANEL_ENABLE_EXEC, true),
     // manage the machine the panel itself runs on (off by default: the panel is meant to manage remote servers)
     enableLocal: bool(env.PANEL_ENABLE_LOCAL, false),
+    // choose the first-run setup token yourself instead of reading a random one from the console (handy when the panel runs as a service you cannot watch)
+    setupToken: /^[A-Za-z0-9._~-]{10,128}$/.test(env.PANEL_SETUP_TOKEN || '') ? env.PANEL_SETUP_TOKEN : '',
+    setupTokenInvalid: !!env.PANEL_SETUP_TOKEN && !/^[A-Za-z0-9._~-]{10,128}$/.test(env.PANEL_SETUP_TOKEN),
     // encrypts stored SSH keys; if unset a random key is kept in <dataDir>/master.key
     secret: env.PANEL_SECRET || '',
     secureCookies: bool(env.PANEL_SECURE_COOKIES, false),
