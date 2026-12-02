@@ -714,7 +714,7 @@ class LogReader {
     return { output: filterLines(r.stdout, q).replace(/\n+$/, '').split('\n').slice(-n).join('\n') };
   }
 
-  async journal({ unit, lines = 300, priority, q } = {}) {
+  async journal({ unit, lines = 300, priority, q, since } = {}) {
     const n = Math.max(1, Math.min(5000, Number(lines) || 300));
     const args = ['--no-pager', '-o', 'short-iso', '-n', String(n)];
     if (unit) {
@@ -724,6 +724,11 @@ class LogReader {
     if (priority) {
       if (!PRIORITIES.includes(String(priority))) throw httpError(400, 'Invalid priority');
       args.push('-p', String(priority));
+    }
+    if (since) {
+      const SINCE = { '1h': '1 hour ago', '24h': '24 hours ago', '7d': '7 days ago' };
+      if (!SINCE[since]) throw httpError(400, 'since must be 1h, 24h or 7d');
+      args.push('--since', SINCE[since]);
     }
     const r = await this.host.runPriv('journalctl', args, { timeout: 20000 });
     if (r.missing) throw httpError(501, 'journalctl is not available on this server');
