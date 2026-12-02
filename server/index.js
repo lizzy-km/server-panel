@@ -360,6 +360,7 @@ function createApp(overrides = {}) {
     return r;
   });
   scoped('GET', '/api/docker/volumes', 'user', async (ctx) => ops.dockerVolumes(ctx.srv.host));
+  scoped('GET', '/api/docker/volumes/sizes', 'admin', async (ctx) => ops.dockerVolumeSizes(ctx.srv.host));
   scoped('GET', '/api/docker/networks', 'user', async (ctx) => ops.dockerNetworks(ctx.srv.host));
   scoped('GET', '/api/docker/inspect', 'admin', async (ctx) => ops.dockerInspect(ctx.srv.host, q(ctx, 'kind'), q(ctx, 'name')));
   scoped('POST', '/api/docker/volume', 'admin', async (ctx) => {

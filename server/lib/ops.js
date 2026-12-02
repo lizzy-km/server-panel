@@ -159,14 +159,41 @@ const BUILTIN_NETWORKS = ['bridge', 'host', 'none'];
 const composeProject = (labels) => { const m = /(?:^|,)com\.docker\.compose\.project=([^,]*)/.exec(labels || ''); return m ? m[1] : ''; };
 const dockerFail = (r) => httpError(400, (r.stderr || 'docker failed').trim().slice(-800));
 
+/** "name|mount1,mount2" lines of `docker ps -a --format '{{.Names}}|{{.Mounts}}'` -> { volumeOrPath: [container names] }. */
+function parseMountUsers(text) {
+  const out = {};
+  for (const line of String(text).split('\n')) {
+    const i = line.indexOf('|');
+    if (i < 1) continue;
+    const name = line.slice(0, i).trim();
+    for (const m of line.slice(i + 1).split(',').map((x) => x.trim()).filter(Boolean)) { (out[m] = out[m] || []); if (!out[m].includes(name)) out[m].push(name); }
+  }
+  return out;
+}
+
 async function dockerVolumes(host) {
-  const [ls, dangling] = await Promise.all([
+  const [ls, dangling, ps] = await Promise.all([
     host.runPriv('docker', ['volume', 'ls', '--format', '{{json .}}'], { timeout: 20000 }),
     host.runPriv('docker', ['volume', 'ls', '-f', 'dangling=true', '--format', '{{.Name}}'], { timeout: 20000 }),
+    host.runPriv('docker', ['ps', '-a', '--no-trunc', '--format', '{{.Names}}|{{.Mounts}}'], { timeout: 20000 }),
   ]);
   if (!ls.ok) throw dockerFail(ls);
   const unused = new Set(dangling.stdout.split('\n').map((x) => x.trim()).filter(Boolean));
-  return { volumes: jsonLines(ls.stdout).map((v) => ({ name: v.Name, driver: v.Driver, scope: v.Scope, project: composeProject(v.Labels), unused: unused.has(v.Name) })) };
+  const users = ps.ok ? parseMountUsers(ps.stdout) : {};
+  return { volumes: jsonLines(ls.stdout).map((v) => ({ name: v.Name, driver: v.Driver, scope: v.Scope, project: composeProject(v.Labels), unused: unused.has(v.Name), usedBy: users[v.Name] || [] })) };
+}
+
+/** Disk use and creation time of every volume (read from each volume's folder). Slower than the list, so the page asks for it separately. */
+async function dockerVolumeSizes(host) {
+  const script = `for v in $(docker volume ls -q | head -n 80); do p=$(docker volume inspect -f '{{.Mountpoint}}' "$v" 2>/dev/null); s=$(timeout 20 du -sk "$p" 2>/dev/null | cut -f1); c=$(docker volume inspect -f '{{.CreatedAt}}' "$v" 2>/dev/null); echo "$v|\${s:-}|$c"; done`;
+  const r = await host.runPriv('bash', ['-c', script], { timeout: 120000, maxBuffer: 2 * 1024 * 1024 });
+  const sizes = {};
+  for (const line of r.stdout.split('\n')) {
+    const p = line.split('|');
+    if (p.length < 3 || !p[0]) continue;
+    sizes[p[0]] = { kb: /^\d+$/.test(p[1]) ? Number(p[1]) : null, created: p.slice(2).join('|').trim() };
+  }
+  return { sizes };
 }
 
 async function dockerNetworks(host) {
@@ -183,7 +210,8 @@ async function dockerNetworks(host) {
       const d = detail[n.ID] || {};
       const cfg = (d.IPAM && d.IPAM.Config) || [];
       return { id: n.ID.slice(0, 12), name: n.Name, driver: n.Driver, scope: n.Scope, internal: n.Internal === 'true' || d.Internal === true,
-        subnet: cfg.map((c) => c.Subnet).filter(Boolean).join(', '), containers: Object.keys(d.Containers || {}).length, project: composeProject(n.Labels), builtin: BUILTIN_NETWORKS.includes(n.Name) };
+        subnet: cfg.map((c) => c.Subnet).filter(Boolean).join(', '), gateway: cfg.map((c) => c.Gateway).filter(Boolean).join(', '), containers: Object.keys(d.Containers || {}).length,
+        containerNames: Object.values(d.Containers || {}).map((c) => c.Name).filter(Boolean).sort(), created: d.Created || '', project: composeProject(n.Labels), builtin: BUILTIN_NETWORKS.includes(n.Name) };
     }),
   };
 }
@@ -776,7 +804,7 @@ async function writeCrontab(host, content) {
 
 module.exports = {
   listServices, serviceAction, serviceStatus, parseUnits, UNIT_RE,
-  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerNetworks, dockerStats, dockerExec, dockerDiskUsage, dockerPrune, dockerPruneArgs, dockerLimits, dockerUpdate, dockerUpdateArgs, parseMemory, dockerProbe, classifyProbe, parseProcNetTcp, listenAdvice, dockerInspect, dockerVolumeAction, dockerNetworkAction,
+  dockerOverview, dockerAction, dockerLogs, dockerRun, dockerRunArgs, dockerRemoveImage, dockerImageScript, dockerVolumes, dockerVolumeSizes, parseMountUsers, dockerNetworks, dockerStats, dockerExec, dockerDiskUsage, dockerPrune, dockerPruneArgs, dockerLimits, dockerUpdate, dockerUpdateArgs, parseMemory, dockerProbe, classifyProbe, parseProcNetTcp, listenAdvice, dockerInspect, dockerVolumeAction, dockerNetworkAction,
   FileManager, LogReader, filterLines,
   readCrontab, writeCrontab, validateCrontab,
 };
