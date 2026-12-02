@@ -119,6 +119,24 @@ test('subdomain → app creates the DNS record and the site, and undoes the reco
   assert.equal((await call(admin, 'POST', `/api/dns/subdomain?server=${sid}`, { account: acc, zone, sub: 'bad_name!', upstream: {} })).status, 400);
 });
 
+test('subdomains lists what belongs to this server, including sites that still lack a DNS record', async () => {
+  const sid = app.servers.list()[0].id;
+  app.domains.serverIps = async () => ['198.51.100.7'];
+  const keep = app.domains.sites.slice();
+  app.domains.sites.push({ id: 's-a', serverId: sid, domain: 'shop.example.com', aliases: [], upstream: { type: 'url' }, tls: { issued: 1 } }, { id: 's-b', serverId: sid, domain: 'norecord.example.com', aliases: [], upstream: { type: 'app' }, tls: null }, { id: 's-c', serverId: sid, domain: 'other.org', aliases: [], upstream: { type: 'app' }, tls: null });
+  cfState.records.push({ id: 'o1', type: 'A', name: 'elsewhere.example.com', content: '192.0.2.50' }, { id: 'o2', type: 'TXT', name: 'example.com', content: 'hello' });
+  const r = await call(admin, 'GET', `/api/dns/subdomains?server=${sid}&account=${acc}&zone=${zone}`);
+  app.domains.sites.length = 0; app.domains.sites.push(...keep);
+  assert.equal(r.status, 200, r.raw);
+  const by = Object.fromEntries(r.json.items.map((x) => [x.name, x]));
+  assert.equal(by['shop.example.com'].here, true); assert.equal(by['shop.example.com'].https, true); assert.equal(by['shop.example.com'].siteId, 's-a');
+  assert.equal(by['norecord.example.com'].missing, true); assert.equal(by['norecord.example.com'].siteId, 's-b');
+  assert.ok(!by['elsewhere.example.com'], 'records pointing elsewhere are not this server\'s'); assert.ok(!by['other.org'], 'other zones are left out');
+  assert.ok(r.json.taken.some((x) => x.name === 'elsewhere.example.com' && x.content === '192.0.2.50'));
+  assert.ok(!r.json.taken.some((x) => x.type === 'TXT'));
+  assert.deepEqual(r.json.serverIps, ['198.51.100.7']);
+});
+
 test('mail forwarding: enable, confirm the destination first, then rules and the catch-all', async () => {
   assert.equal((await call(admin, 'GET', `/api/mail?account=${acc}&zone=${zone}`)).json.status.enabled, false);
   assert.equal((await call(admin, 'POST', '/api/mail/enable', { account: acc, zone })).json.enabled, true);
@@ -137,7 +155,7 @@ test('mail forwarding: enable, confirm the destination first, then rules and the
   const all = await call(admin, 'POST', '/api/mail/rules', { account: acc, zone, rule: { address: '*', to: 'me@gmail.com' } });
   assert.equal(all.json.rule.catchAll, true);
   const st = (await call(admin, 'GET', `/api/mail?account=${acc}&zone=${zone}`)).json;
-  assert.equal(st.rules.length, 1); assert.equal(st.catchAll.catchAll, true); assert.equal(st.addresses[0].verified, true);
+  assert.equal(st.rules.length, 1); assert.equal(st.rules[0].destinationConfirmed, true); assert.equal(st.catchAll.catchAll, true); assert.equal(st.addresses[0].verified, true);
   assert.equal((await call(admin, 'PUT', '/api/mail/catchall', { account: acc, zone, enabled: true })).json.rule.action, 'drop');
   assert.equal((await call(admin, 'DELETE', `/api/mail/rules?account=${acc}&zone=${zone}&id=${ok.json.rule.id}`)).status, 200);
   assert.equal(cfState.rules.length, 0);

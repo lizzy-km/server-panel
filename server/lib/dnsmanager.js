@@ -121,6 +121,28 @@ class DnsManager {
     return { fqdn, record: kept || created, recordKept: !!kept, replaced: !kept ? existing.length : 0, site };
   }
 
+  /** The names of this zone that belong to this server: DNS records pointing here, and nginx sites under the zone that have no record yet. */
+  async subdomains(serverId, accountId, zoneId) {
+    const { p, name: zone } = await this.zone(accountId, zoneId);
+    const [records, ips] = await Promise.all([p.records(zoneId), this.domains.serverIps(serverId).catch(() => [])]);
+    const sites = this.domains.sites.filter((x) => x.serverId === serverId);
+    const siteOf = (n) => sites.find((x) => x.domain === n || (x.aliases || []).includes(n));
+    const inZone = (n) => n === zone || n.endsWith('.' + zone);
+    const items = []; const seen = new Set();
+    for (const r of records) {
+      if (!['A', 'AAAA', 'CNAME'].includes(r.type)) continue;
+      const site = siteOf(r.name);
+      const here = r.type === 'A' && ips.includes(r.content);
+      if (!here && !site) continue;
+      seen.add(r.name);
+      items.push({ name: r.name, type: r.type, content: r.content, proxied: r.proxied, here, record: r.id, siteId: site ? site.id : null, https: !!(site && site.tls), serves: site ? site.upstream.type : null });
+    }
+    for (const site of sites) {
+      for (const n of [site.domain, ...(site.aliases || [])]) if (inZone(n) && !seen.has(n) && !records.some((r) => r.name === n && ['A', 'AAAA', 'CNAME'].includes(r.type))) { seen.add(n); items.push({ name: n, type: '', content: '', proxied: false, here: false, record: null, siteId: site.id, https: !!site.tls, serves: site.upstream.type, missing: true }); }
+    }
+    return { zone, serverIps: ips, items: items.sort((a, b) => a.name.localeCompare(b.name)), taken: records.filter((r) => ['A', 'AAAA', 'CNAME'].includes(r.type)).map((r) => ({ name: r.name, type: r.type, content: r.content })) };
+  }
+
   // ---------------------------------------------------------------- mail forwarding
 
   async mailState(accountId, zoneId) {
@@ -129,7 +151,9 @@ class DnsManager {
     const status = await p.mail.status(zoneId);
     if (!status.enabled) return { status, rules: [], catchAll: null, addresses: [] };
     const [rules, catchAll, addresses] = await Promise.all([p.mail.rules(zoneId), settle(p.mail.catchAll(zoneId)), settle(p.mail.addresses(zoneId))]);
-    return { status, rules: rules.filter((r) => !r.catchAll), catchAll: catchAll.ok ? catchAll.value : null, addresses: addresses.ok ? addresses.value : [], addressesError: addresses.ok ? undefined : addresses.error.message };
+    const okAddr = addresses.ok ? addresses.value : null;
+    const withState = (r) => ({ ...r, destinationConfirmed: okAddr ? okAddr.some((a) => a.email.toLowerCase() === String(r.to).toLowerCase() && a.verified) : undefined });
+    return { status, rules: rules.filter((r) => !r.catchAll).map(withState), catchAll: catchAll.ok ? catchAll.value : null, addresses: addresses.ok ? addresses.value : [], addressesError: addresses.ok ? undefined : addresses.error.message };
   }
   async enableMail(accountId, zoneId) {
     const { p } = await this.zone(accountId, zoneId);

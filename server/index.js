@@ -777,6 +777,7 @@ function createApp(overrides = {}) {
     note(ctx, 'dns_subdomain', `${r.fqdn} → ${r.site.upstream.type}`);
     return { fqdn: r.fqdn, record: r.record, recordKept: r.recordKept, replaced: r.replaced, site: domains.publicSite(r.site) };
   });
+  scoped('GET', '/api/dns/subdomains', 'admin', async (ctx) => dnsm.subdomains(ctx.srv.id, ...dnsQ(ctx)));
   scoped('GET', '/api/dns/health', 'admin', async (ctx) => {
     const domain = q(ctx, 'domain').trim().toLowerCase();
     if (!/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(domain)) throw httpError(400, 'Enter a domain name');
