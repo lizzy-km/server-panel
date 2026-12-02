@@ -4,11 +4,24 @@ const path = require('path');
 
 const bool = (v, d) => (v === undefined ? d : /^(1|true|yes|on)$/i.test(String(v)));
 
+/**
+ * Where the panel keeps its data (panel.json, keys, job logs) when PANEL_DATA_DIR is not set: <project>/data, except when the
+ * project runs from a release folder of the Deploy page (<app>/releases/<id>): then <app>/shared/data, which every new
+ * release shares. Otherwise each deploy would start the panel with an empty data folder and lose every user, server and key.
+ */
+function defaultDataDir(root = path.join(__dirname, '..')) {
+  const resolved = path.resolve(root);
+  const m = /^(.*)\/releases\/[^/]+$/.exec(resolved.split(path.sep).join('/'));
+  if (m) return path.join(m[1], 'shared', 'data');
+  return path.join(resolved, 'data');
+}
+
 function loadConfig(env = process.env) {
   return {
     host: env.PANEL_HOST || '127.0.0.1',
-    port: Number(env.PANEL_PORT || 8080),
-    dataDir: path.resolve(env.PANEL_DATA_DIR || path.join(__dirname, '..', 'data')),
+    // PORT is what hosting platforms (including this panel's own Deploy page) hand to an app
+    port: Number(env.PANEL_PORT || env.PORT || 8080),
+    dataDir: path.resolve(env.PANEL_DATA_DIR || defaultDataDir()),
     filesRoot: path.resolve(env.PANEL_FILES_ROOT || os.homedir()),
     logDirs: (env.PANEL_LOG_DIRS || '/var/log').split(',').map((s) => s.trim()).filter(Boolean),
     enableExec: bool(env.PANEL_ENABLE_EXEC, true),
@@ -48,4 +61,4 @@ function loadConfig(env = process.env) {
   };
 }
 
-module.exports = { loadConfig };
+module.exports = { loadConfig, defaultDataDir };

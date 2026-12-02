@@ -292,6 +292,13 @@ exit $FAILED
     const host = this.hostOf(job);
     const r = await host.run('systemctl', ['is-active', `${this.unitName(job)}.timer`]);
     const out = { scheduled: true, active: r.stdout.trim() === 'active', when: onCalendar(job.schedule) };
+    // when systemd will fire it next, and what time it is on the server now (both in the server's own clock)
+    const n = await host.run('bash', ['-c', `systemctl show ${this.unitName(job)}.timer -p NextElapseUSecRealtime --value 2>/dev/null; date '+%Y-%m-%dT%H:%M:%S'`]).catch(() => null);
+    if (n && n.ok) {
+      const [next, now] = n.stdout.trim().split('\n');
+      const m = /(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)/.exec(next || '');
+      if (m && /^\d{4}-\d\d-\d\dT/.test(now || '')) { out.nextWall = `${m[1]}T${m[2]}`; out.nowWall = now; }
+    }
     return out;
   }
 
@@ -339,6 +346,31 @@ exit $FAILED
     const st = await host.fs.stat(p).catch(() => null);
     if (!st || st.type !== 'file') throw httpError(404, 'Backup file not found');
     return { size: st.size, name: `${job.name}-${run}-${file}`, stream: host.fs.createReadStream(p) };
+  }
+
+  /** Space on the volume that holds the backups, and how much the backups use. */
+  async diskInfo(serverId) {
+    const host = this.servers.entry(serverId).host;
+    const root = this.config.backupRoot;
+    const r = await host.runPriv('bash', ['-c', `mkdir -p ${shq(root)} 2>/dev/null; df -P -m ${shq(root)} | tail -1; du -sm ${shq(root)} 2>/dev/null | cut -f1`]).catch(() => null);
+    if (!r || !r.ok) return null;
+    const [dfLine, du] = r.stdout.trim().split('\n');
+    const f = (dfLine || '').trim().split(/\s+/);
+    if (f.length < 6) return null;
+    return { totalMb: Number(f[1]) || 0, freeMb: Number(f[3]) || 0, usedMb: Number(du) || 0, mount: f[5] };
+  }
+
+  /** Is this backup file readable end to end? (gzip -t reads and checks every byte; a .tar.gz is also listed.) */
+  async verify(id, run, file) {
+    const job = this.find(id);
+    if (!RUN_RE.test(String(run)) || !FILE_RE.test(String(file))) throw httpError(400, 'Invalid backup file');
+    const host = this.hostOf(job);
+    const p = `${this.jobDir(job)}/${run}/${file}`;
+    const started = Date.now();
+    const isTar = /\.tar\.gz$|\.tgz$/.test(file);
+    const r = await host.runPriv('bash', ['-c', isTar ? `gzip -t ${shq(p)} && tar -tzf ${shq(p)} >/dev/null` : `gzip -t ${shq(p)}`], { timeout: 600000 });
+    const ok = r.ok;
+    return { ok, ms: Date.now() - started, message: ok ? 'The file is complete and not damaged.' : (r.stderr || r.stdout || 'The file could not be read').trim().slice(0, 300) };
   }
 
   async removeRun(id, run) {

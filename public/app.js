@@ -1551,28 +1551,77 @@ function pageCompose() {
 
 // ---------------------------------------------------------------- network
 function pageNetwork() {
+  const sv = currentServer() || {};
+  const admin = state.user.role === 'admin'; const remote = sv.kind === 'ssh';
+  const strip = h('div', { class: 'strip hidden' }), explain = h('div', {});
   const portsBox = h('div', { class: 'card' }), ifBox = h('div', { class: 'card' });
-  const search = h('input', { class: 'grow', placeholder: 'Filter ports / processes…', oninput: () => draw() });
-  let ports = [];
-  const sort = { key: 'local', dir: 'asc', onSort(k) { sort.dir = sort.key === k && sort.dir === 'asc' ? 'desc' : 'asc'; sort.key = k; draw(); } };
+  const search = h('input', { class: 'grow', placeholder: 'Filter by port, service, program…', 'aria-label': 'Filter', oninput: () => draw() });
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' });
+  const testAll = h('button', { class: 'primary', disabled: !remote, cmd: 'panel: the panel tries to open a TCP connection to each public port of this server, from where the panel runs', title: remote ? '' : 'The panel runs on this server, so a test from here proves nothing about the internet' }, 'Test public ports');
+  let rows = []; let view = 'all'; let publicIp = ''; const tests = {}; // port -> result of "Test"
+  const sort = { key: 'port', dir: 'asc', onSort(k) { sort.dir = sort.key === k && sort.dir === 'asc' ? 'desc' : 'asc'; sort.key = k; draw(); } };
+  const scopeBadge = (r) => (r.scope === 'public' ? h('span', { class: 'badge warn', title: `Listens on ${r.addresses.join(', ')}: reachable from outside unless a firewall or cloud security group blocks it` }, 'all networks')
+    : r.scope === 'private' ? h('span', { class: 'badge', title: `Listens on ${r.addresses.join(', ')} (a private network address)` }, 'private network') : h('span', { class: 'badge ok', title: `Listens on ${r.addresses.join(', ')}: only programs on this server can connect` }, 'this server only'));
+  const resultBadge = (r) => {
+    const t = tests[`${r.proto}/${r.port}`];
+    if (!t) return null;
+    const map = { open: ['ok', 'reachable', `A connection from the panel to ${t.address || 'the server'}:${r.port} worked (${t.ms} ms).`],
+      timeout: ['warn', 'no answer', 'Nothing came back: a firewall or cloud security group is probably dropping the packets. Open this port there if it should be public.'],
+      refused: ['bad', 'refused', 'The server answered but nothing accepts connections on this port from outside (it may listen on another address, or a firewall rejects it).'],
+      unreachable: ['bad', 'unreachable', 'No route to the server from the panel.'], error: ['bad', 'error', t.detail || 'The test failed'] };
+    const [cls, label, tip] = map[t.state] || map.error;
+    return h('span', { class: 'badge ' + cls, title: tip }, label);
+  };
   function draw() {
+    const pub = rows.filter((r) => r.scope === 'public'); const loc = rows.filter((r) => r.scope === 'local');
+    const exposed = pub.filter((r) => r.sensitive);
+    strip.className = 'strip' + (exposed.length ? ' warn' : '');
+    strip.replaceChildren(h('span', { class: 'label' }, `${rows.length} listening`), h('span', { class: 'muted' }, `${pub.length} on all networks · ${rows.length - pub.length - loc.length} on a private network · ${loc.length} for this server only${publicIp ? ` · public address ${publicIp}` : ''}`),
+      exposed.length ? h('span', { class: 'grow' }) : null, exposed.length ? h('span', { class: 'badge bad', title: 'Databases and admin ports should be reachable only from this server or a private network' }, `${exposed.map((r) => r.service || r.port).join(', ')} open to all networks`) : null);
+    seg.replaceChildren(...[['all', 'All', rows.length], ['public', 'Reachable from outside', pub.length], ['local', 'This server only', loc.length]].map(([v, label, n]) => h('button', { class: view === v ? 'active' : '', 'aria-pressed': String(view === v), onclick: () => { view = v; draw(); } }, label, h('span', { class: 'cnt' }, String(n)))));
+    const shown = rows.filter((r) => view === 'all' || (view === 'public' ? r.scope === 'public' : r.scope === 'local')).map((r) => ({ ...r, what: `${r.service} ${r.process}`.trim(), where: r.scope }));
     portsBox.replaceChildren(h('h2', {}, 'Listening sockets'), dataTable({
-      columns: [{ key: 'proto', label: 'Proto' }, { key: 'local', label: 'Local address' }, { key: 'state', label: 'State' }, { key: 'process', label: 'Process' }, { key: 'pid', label: 'PID', num: true }],
-      rows: ports, sort, filterText: search.value, empty: 'No listening sockets found',
+      columns: [
+        { key: 'port', label: 'Port', num: true, phone: 'title', render: (r) => h('b', {}, `${r.port}`, h('span', { class: 'muted' }, `/${r.proto}`)) },
+        { key: 'what', label: 'Service', wrap: true, render: (r) => h('span', {}, r.service || h('span', { class: 'muted' }, 'unknown'), r.process ? h('span', { class: 'muted' }, ` · ${r.process}${r.pid ? ` (${r.pid})` : ''}`) : null, r.scope === 'public' && r.sensitive ? h('span', { class: 'badge bad', style: { marginLeft: '6px' }, title: 'This kind of service should not be open to the internet. Bind it to 127.0.0.1 or close the port in the firewall and the security group.' }, 'exposed') : null) },
+        { key: 'where', label: 'Reachable from', render: (r) => h('span', {}, scopeBadge(r), ' ', resultBadge(r)) },
+      ],
+      rows: shown, sort, filterText: search.value, empty: rows.length ? 'No sockets match' : 'No listening sockets found',
+      rowActions: admin && remote ? (r) => (r.proto === 'tcp' && r.scope !== 'local' ? h('button', { class: 'sm', cmd: `panel: tries to connect to ${sv.host || '<server>'}:${r.port} from where the panel runs`, onclick: (e) => testPorts([r.port], e.currentTarget) }, 'Test') : null) : undefined,
     }));
   }
+  async function testPorts(ports, btn) {
+    if (btn) { btn.disabled = true; btn.textContent = 'Testing…'; }
+    try {
+      const r = await api('/api/network/reach', { method: 'POST', body: { ports } });
+      for (const x of r.results) tests[`tcp/${x.port}`] = { ...x, address: r.address };
+      draw();
+      const bad = r.results.filter((x) => x.state !== 'open');
+      explain.replaceChildren(h('div', { class: 'notice', style: { marginBottom: '10px' } }, h('b', {}, `Tested ${r.results.length} port${r.results.length === 1 ? '' : 's'} on ${r.address} from the machine the panel runs on. `), bad.length ? `${r.results.length - bad.length} reachable, ${bad.length} not. ` : 'All reachable. ', 'A cloud security group can behave differently for the panel (for example when it runs in the same network) than for the public internet.'));
+    } catch (e) { fail(e); }
+    if (btn) { btn.disabled = false; btn.textContent = 'Test'; }
+  }
+  testAll.onclick = async () => { const ports = [...new Set(rows.filter((r) => r.proto === 'tcp' && r.scope === 'public').map((r) => r.port))].slice(0, 40); if (!ports.length) return toast('No port listens on all networks'); testAll.disabled = true; testAll.textContent = 'Testing…'; await testPorts(ports); testAll.disabled = !remote; testAll.textContent = 'Test public ports'; };
   (async () => {
     try {
-      const [p, s] = await Promise.all([api('/api/network/ports'), api('/api/system')]);
+      const [p, sys] = await Promise.all([api('/api/network/ports'), api('/api/system')]);
+      publicIp = (sys.aws && sys.aws.publicIp) || (remote ? sv.host : '') || '';
+      // one row per interface, with all its addresses
+      const byName = new Map();
+      for (const i of sys.info.interfaces.filter((x) => !x.internal)) { const e = byName.get(i.name) || { name: i.name, v4: [], v6: [] }; (i.family === 'IPv4' ? e.v4 : e.v6).push(i.address); byName.set(i.name, e); }
+      const copy = (t) => h('button', { class: 'sm', title: 'Copy', 'aria-label': `Copy ${t}`, style: { marginLeft: '6px', padding: '0 6px' }, onclick: async () => { try { await navigator.clipboard.writeText(t); toast('Copied'); } catch { toast(t); } } }, 'copy');
       ifBox.replaceChildren(h('h2', {}, 'Interfaces'), dataTable({
-        columns: [{ key: 'name', label: 'Name' }, { key: 'address', label: 'Address' }, { key: 'family', label: 'Family' }],
-        rows: s.info.interfaces.filter((i) => !i.internal), empty: 'No interfaces',
+        columns: [{ key: 'name', label: 'Name', phone: 'title', render: (r) => h('b', {}, r.name) },
+          { key: 'v4', label: 'IPv4', sortable: false, render: (r) => (r.v4.length ? r.v4.map((a) => h('div', { class: 'mono' }, a, copy(a))) : h('span', { class: 'muted' }, '–')) },
+          { key: 'v6', label: 'IPv6', sortable: false, phone: 'hide', render: (r) => (r.v6.length ? r.v6.map((a) => h('div', { class: 'mono', style: { fontSize: '12px', overflowWrap: 'anywhere' } }, a)) : h('span', { class: 'muted' }, '–')) }],
+        rows: [...byName.values()], empty: 'No interfaces',
       }));
-      if (!p.available) portsBox.replaceChildren(h('div', { class: 'notice' }, 'The `ss` command is not available on this host.'));
-      else { ports = p.list; draw(); }
+      if (!p.available) { portsBox.replaceChildren(h('div', { class: 'notice' }, 'The `ss` command is not available on this host.')); return; }
+      rows = mergeSockets(p.list.filter((x) => /LISTEN|UNCONN/.test(x.state)));
+      draw();
     } catch (e) { fail(e); }
   })();
-  return h('div', {}, pageHeader('Network', 'Interfaces and listening ports'), ifBox, h('div', { style: { height: '14px' } }), h('div', { class: 'toolbar' }, search), portsBox);
+  return h('div', {}, pageHeader('Network', `Interfaces and listening ports on ${sv.name || 'this server'}`, admin ? testAll : null), strip, explain, ifBox, h('div', { style: { height: '14px' } }), h('div', { class: 'toolbar' }, seg, search), portsBox);
 }
 
 // ---------------------------------------------------------------- files

@@ -42,3 +42,24 @@ test('ports: the script is loaded by the page before app.js', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
   assert.ok(html.indexOf('/ports.js') > 0 && html.indexOf('/ports.js') < html.indexOf('/app.js'));
 });
+
+test('socketScope: who can reach a listening address', () => {
+  const { socketScope } = require('../public/ports.js');
+  const sc = (a) => { const r = socketScope(a); return `${r.scope} ${r.host} ${r.port}`; };
+  assert.equal(sc('0.0.0.0:80'), 'public 0.0.0.0 80'); assert.equal(sc('[::]:443'), 'public :: 443'); assert.equal(sc('*:22'), 'public * 22');
+  assert.equal(sc('127.0.0.1:3306'), 'local 127.0.0.1 3306'); assert.equal(sc('[::1]:631'), 'local ::1 631'); assert.equal(sc('127.0.0.53%lo:53'), 'local 127.0.0.53 53');
+  assert.equal(sc('10.0.1.5:8080'), 'private 10.0.1.5 8080'); assert.equal(sc('172.20.0.1:9000'), 'private 172.20.0.1 9000'); assert.equal(sc('[fd00::1]:80'), 'private fd00::1 80');
+  assert.equal(sc('203.0.113.9:8080'), 'public 203.0.113.9 8080'); assert.equal(sc('172.32.0.1:80'), 'public 172.32.0.1 80', '172.32 is outside the private range');
+});
+
+test('mergeSockets: IPv4 and IPv6 listeners of one program become one row; sensitive ports are flagged', () => {
+  const { mergeSockets } = require('../public/ports.js');
+  const rows = mergeSockets([
+    { proto: 'tcp', local: '0.0.0.0:80', process: 'nginx', pid: 1 }, { proto: 'tcp', local: '[::]:80', process: 'nginx', pid: 1 },
+    { proto: 'tcp', local: '127.0.0.1:3306', process: 'mariadbd', pid: 2 }, { proto: 'tcp', local: '0.0.0.0:6379', process: 'redis-server', pid: 3 },
+    { proto: 'udp', local: '127.0.0.53%lo:53', process: 'systemd-resolve', pid: 4 }, { proto: 'tcp', local: 'garbage', process: 'x' },
+  ]);
+  assert.deepEqual(rows.map((r) => `${r.proto}/${r.port} ${r.scope} ${r.addresses.join('+')}`), ['tcp/80 public 0.0.0.0+::', 'tcp/3306 local 127.0.0.1', 'tcp/6379 public 0.0.0.0', 'udp/53 local 127.0.0.53']);
+  assert.equal(rows[0].service, 'HTTP'); assert.equal(rows[3].service, 'DNS');
+  assert.deepEqual(rows.map((r) => r.sensitive), [false, true, true, false], 'a database on the open internet is the thing to notice');
+});

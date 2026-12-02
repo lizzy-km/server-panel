@@ -130,4 +130,22 @@ async function httpReport(domain, { httpPort, httpsPort, resolveTo } = {}) {
   return { domain, via: resolveTo ? `direct to ${resolveTo}` : 'DNS', http: http1, https: https1, notes };
 }
 
-module.exports = { dnsReport, httpReport, lookupAddresses };
+/**
+ * Can a TCP connection to address:port be opened from here (the panel)? Says what the answer means:
+ * "open" = something accepts connections, "refused" = the machine answered but nothing listens on that address,
+ * "timeout" = nothing came back at all (a firewall or security group dropping the packets), "unreachable" = no route.
+ */
+function tcpReach(address, port, { timeout = 5000 } = {}) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const s = require('net').connect({ host: address, port });
+    let done = false;
+    const finish = (r) => { if (done) return; done = true; s.destroy(); resolve({ port, ms: Date.now() - started, ...r }); };
+    s.setTimeout(timeout);
+    s.once('connect', () => finish({ ok: true, state: 'open' }));
+    s.once('timeout', () => finish({ ok: false, state: 'timeout' }));
+    s.once('error', (e) => finish({ ok: false, state: e.code === 'ECONNREFUSED' ? 'refused' : e.code === 'EHOSTUNREACH' || e.code === 'ENETUNREACH' ? 'unreachable' : e.code === 'ETIMEDOUT' ? 'timeout' : 'error', detail: e.code || e.message }));
+  });
+}
+
+module.exports = { dnsReport, httpReport, lookupAddresses, tcpReach };
