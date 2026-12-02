@@ -1,0 +1,209 @@
+'use strict';
+/**
+ * DNS / mail-forwarding providers.
+ *
+ * A provider is an object with the same small surface, so another one (a self-hosted PowerDNS, Postfix aliases …) can be added
+ * without touching the panel:
+ *   verify()                       -> { ok, detail }
+ *   zones()                        -> [{ id, name, status, accountId }]
+ *   records(zoneId)                -> [{ id, type, name, content, ttl, proxied, priority, comment }]
+ *   createRecord(zoneId, rec) / updateRecord(zoneId, id, rec) / deleteRecord(zoneId, id)
+ *   mail (optional)                -> { status, enable, rules, saveRule, deleteRule, catchAll, saveCatchAll, addresses, addAddress, deleteAddress }
+ *
+ * Only Cloudflare is implemented here. It talks to https://api.cloudflare.com/client/v4 with a scoped API token
+ * (Zone → DNS → Edit, Zone → Zone → Read, Zone → Email Routing Rules → Edit, Account → Email Routing Addresses → Edit).
+ * The token is never returned by any call and never appears in an error message.
+ */
+const { httpError } = require('./auth');
+
+const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS', 'SRV', 'CAA'];
+const LABEL_RE = /^(\*|[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)(\.(\*|[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?))*$/i;
+const EMAIL_RE = /^[^\s@<>()[\]\\,;:"]{1,64}@[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+const IPV4_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+
+/** Record fields from a form, checked per type. `zone` is the zone's domain (example.com); a bare name or "@" is made absolute. */
+function cleanRecord(input, zone) {
+  const type = String(input.type || '').toUpperCase();
+  if (!RECORD_TYPES.includes(type)) throw httpError(400, `Record type must be one of ${RECORD_TYPES.join(', ')}`);
+  let name = String(input.name || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!name || name === '@') name = zone;
+  else if (name !== zone && !name.endsWith('.' + zone)) name = `${name}.${zone}`;
+  const rel = name === zone ? '' : name.slice(0, -zone.length - 1);
+  if (rel && !LABEL_RE.test(rel)) throw httpError(400, 'Invalid record name (letters, numbers and hyphens, dot separated)');
+  if (name.length > 253) throw httpError(400, 'Record name is too long');
+  let content = String(input.content ?? '').trim();
+  if (!content) throw httpError(400, 'Enter the record value');
+  if (content.length > 2048 || /[\r\n\0]/.test(content)) throw httpError(400, 'Invalid record value');
+  if (type === 'A' && !IPV4_RE.test(content)) throw httpError(400, 'An A record needs an IPv4 address, e.g. 203.0.113.10');
+  if (type === 'AAAA' && !/^[0-9a-f:]+$/i.test(content)) throw httpError(400, 'An AAAA record needs an IPv6 address');
+  if (type === 'CNAME' || type === 'MX' || type === 'NS') {
+    content = content.toLowerCase().replace(/\.$/, '');
+    if (!LABEL_RE.test(content)) throw httpError(400, `A ${type} record needs a host name, e.g. target.example.com`);
+  }
+  if (type === 'CNAME' && name === zone) throw httpError(400, 'The bare domain cannot be a CNAME; use an A record');
+  const rec = { type, name, content };
+  const ttl = Number(input.ttl);
+  rec.ttl = !input.ttl || ttl === 1 ? 1 : ttl; // 1 = automatic
+  if (rec.ttl !== 1 && (!Number.isInteger(rec.ttl) || rec.ttl < 60 || rec.ttl > 86400)) throw httpError(400, 'TTL is automatic or 60 to 86400 seconds');
+  if (type === 'MX') {
+    const p = input.priority === undefined || input.priority === '' ? 10 : Number(input.priority);
+    if (!Number.isInteger(p) || p < 0 || p > 65535) throw httpError(400, 'MX priority is a whole number from 0 to 65535');
+    rec.priority = p;
+  }
+  if (['A', 'AAAA', 'CNAME'].includes(type)) rec.proxied = !!input.proxied;
+  if (input.comment) rec.comment = String(input.comment).slice(0, 100);
+  return rec;
+}
+
+/** A forward rule from a form: `address` is the local part ("info"), a full address, or "*" for a catch-all. */
+function cleanRule(input, zone) {
+  const dests = (Array.isArray(input.to) ? input.to : String(input.to || '').split(/[\s,;]+/)).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+  if (!dests.length) throw httpError(400, 'Enter the address mail should be forwarded to');
+  if (dests.length > 1) throw httpError(400, 'Forward to one address per rule (create another rule for more)');
+  if (!EMAIL_RE.test(dests[0])) throw httpError(400, `“${dests[0]}” is not a valid email address`);
+  let address = String(input.address || '').trim().toLowerCase();
+  if (address === '*' || address === '') return { catchAll: true, to: dests[0], enabled: input.enabled !== false, name: 'Catch-all' };
+  if (!address.includes('@')) address = `${address}@${zone}`;
+  if (!EMAIL_RE.test(address)) throw httpError(400, `“${address}” is not a valid address`);
+  if (!address.endsWith('@' + zone)) throw httpError(400, `The address must be at ${zone}`);
+  return { catchAll: false, address, to: dests[0], enabled: input.enabled !== false, name: String(input.name || `Forward ${address}`).slice(0, 60) };
+}
+
+class CloudflareProvider {
+  /** @param {string} token  @param {{fetch?: Function, base?: string}} opts  (fetch/base are test seams) */
+  constructor(token, opts = {}) {
+    this.token = token;
+    this.fetch = opts.fetch || globalThis.fetch;
+    this.base = (opts.base || 'https://api.cloudflare.com/client/v4').replace(/\/+$/, '');
+    this.accounts = new Map(); // zone id -> account id, filled by zones()
+    this.mail = new CloudflareMail(this);
+  }
+
+  async call(method, p, body, { raw = false } = {}) {
+    let res;
+    try {
+      res = await this.fetch(this.base + p, {
+        method, headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(20000),
+      });
+    } catch (e) {
+      throw httpError(502, `Could not reach Cloudflare (${e.cause && e.cause.code ? e.cause.code : e.name === 'TimeoutError' ? 'timed out' : 'network error'})`);
+    }
+    let j = null;
+    try { j = await res.json(); } catch { /* not json */ }
+    if (!res.ok || !j || j.success === false) {
+      const err = j && j.errors && j.errors[0];
+      const msg = err ? `${err.message}${err.code ? ` (code ${err.code})` : ''}` : `HTTP ${res.status}`;
+      if (res.status === 401) throw httpError(400, 'Cloudflare rejected the API token. Create a new one and connect again.');
+      if (res.status === 403) throw httpError(403, `The token does not have permission for this: ${msg}. Edit the token in Cloudflare and add the missing permission.`);
+      throw httpError(res.status >= 500 ? 502 : 400, `Cloudflare: ${msg}`);
+    }
+    return raw ? j : j.result;
+  }
+
+  async list(p) { // follows Cloudflare's pagination
+    const out = [];
+    for (let page = 1; page <= 20; page++) {
+      const j = await this.call('GET', `${p}${p.includes('?') ? '&' : '?'}per_page=100&page=${page}`, undefined, { raw: true });
+      out.push(...(j.result || []));
+      const info = j.result_info;
+      if (!info || page >= (info.total_pages || 1)) break;
+    }
+    return out;
+  }
+
+  async verify() {
+    const r = await this.call('GET', '/user/tokens/verify');
+    if (r.status !== 'active') throw httpError(400, `The token is ${r.status}`);
+    return { ok: true, detail: 'Token is active' };
+  }
+
+  async zones() {
+    const list = await this.list('/zones');
+    for (const z of list) this.accounts.set(z.id, z.account && z.account.id);
+    return list.map((z) => ({ id: z.id, name: z.name, status: z.status, accountId: z.account && z.account.id, nameServers: z.name_servers || [] }));
+  }
+
+  async zoneName(zoneId) {
+    const z = await this.call('GET', `/zones/${encodeURIComponent(zoneId)}`);
+    this.accounts.set(zoneId, z.account && z.account.id);
+    return z.name;
+  }
+
+  async accountOf(zoneId) {
+    if (!this.accounts.has(zoneId)) await this.zoneName(zoneId);
+    return this.accounts.get(zoneId);
+  }
+
+  static record(r) {
+    return { id: r.id, type: r.type, name: r.name, content: r.content, ttl: r.ttl, proxied: !!r.proxied, priority: r.priority, comment: r.comment || '' };
+  }
+
+  async records(zoneId) { return (await this.list(`/zones/${encodeURIComponent(zoneId)}/dns_records`)).map(CloudflareProvider.record); }
+  async createRecord(zoneId, rec) { return CloudflareProvider.record(await this.call('POST', `/zones/${encodeURIComponent(zoneId)}/dns_records`, rec)); }
+  async updateRecord(zoneId, id, rec) { return CloudflareProvider.record(await this.call('PUT', `/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(id)}`, rec)); }
+  async deleteRecord(zoneId, id) { await this.call('DELETE', `/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(id)}`); }
+}
+
+/** Cloudflare Email Routing: rules forward mail for an address (or everything else) to a verified destination. */
+class CloudflareMail {
+  constructor(p) { this.p = p; }
+  zp(zoneId) { return `/zones/${encodeURIComponent(zoneId)}/email/routing`; }
+
+  async status(zoneId) {
+    const r = await this.p.call('GET', this.zp(zoneId));
+    return { enabled: !!r.enabled, status: r.status || (r.enabled ? 'ready' : 'disabled'), name: r.name };
+  }
+  /** Turns Email Routing on and lets Cloudflare add the MX + SPF records. */
+  async enable(zoneId) { await this.p.call('POST', `${this.zp(zoneId)}/dns`, {}); return this.status(zoneId); }
+
+  static rule(r) {
+    const m = (r.matchers || [])[0] || {};
+    const a = (r.actions || [])[0] || {};
+    return { id: r.id || r.tag, name: r.name || '', enabled: r.enabled !== false, catchAll: m.type === 'all', address: m.type === 'literal' ? m.value : '', to: (a.value || [])[0] || '', action: a.type || 'forward' };
+  }
+  async rules(zoneId) { return (await this.p.list(`${this.zp(zoneId)}/rules`)).map(CloudflareMail.rule); }
+  static body(rule) {
+    return {
+      name: rule.name, enabled: rule.enabled !== false,
+      matchers: rule.catchAll ? [{ type: 'all' }] : [{ type: 'literal', field: 'to', value: rule.address }],
+      actions: [{ type: 'forward', value: [rule.to] }],
+    };
+  }
+  async saveRule(zoneId, rule, id) {
+    const r = id ? await this.p.call('PUT', `${this.zp(zoneId)}/rules/${encodeURIComponent(id)}`, CloudflareMail.body(rule))
+      : await this.p.call('POST', `${this.zp(zoneId)}/rules`, CloudflareMail.body(rule));
+    return CloudflareMail.rule(r);
+  }
+  async deleteRule(zoneId, id) { await this.p.call('DELETE', `${this.zp(zoneId)}/rules/${encodeURIComponent(id)}`); }
+
+  async catchAll(zoneId) { return CloudflareMail.rule(await this.p.call('GET', `${this.zp(zoneId)}/rules/catch_all`)); }
+  async saveCatchAll(zoneId, rule) {
+    const body = rule.drop
+      ? { name: 'Catch-all', enabled: rule.enabled !== false, matchers: [{ type: 'all' }], actions: [{ type: 'drop' }] }
+      : CloudflareMail.body({ ...rule, catchAll: true, name: 'Catch-all' });
+    return CloudflareMail.rule(await this.p.call('PUT', `${this.zp(zoneId)}/rules/catch_all`, body));
+  }
+
+  /** Destination addresses belong to the account, not to one domain; each one has to be confirmed from a link Cloudflare emails. */
+  async addresses(zoneId) {
+    const acc = await this.p.accountOf(zoneId);
+    if (!acc) throw httpError(400, 'Could not tell which Cloudflare account this domain belongs to');
+    return (await this.p.list(`/accounts/${encodeURIComponent(acc)}/email/routing/addresses`)).map((a) => ({ id: a.id || a.tag, email: a.email, verified: !!a.verified }));
+  }
+  async addAddress(zoneId, email) {
+    const acc = await this.p.accountOf(zoneId);
+    const a = await this.p.call('POST', `/accounts/${encodeURIComponent(acc)}/email/routing/addresses`, { email });
+    return { id: a.id || a.tag, email: a.email, verified: !!a.verified };
+  }
+  async deleteAddress(zoneId, id) {
+    const acc = await this.p.accountOf(zoneId);
+    await this.p.call('DELETE', `/accounts/${encodeURIComponent(acc)}/email/routing/addresses/${encodeURIComponent(id)}`);
+  }
+}
+
+const PROVIDERS = {
+  cloudflare: { id: 'cloudflare', label: 'Cloudflare', create: (token, opts) => new CloudflareProvider(token, opts) },
+};
+
+module.exports = { CloudflareProvider, PROVIDERS, cleanRecord, cleanRule, RECORD_TYPES, EMAIL_RE, IPV4_RE };

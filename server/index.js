@@ -13,6 +13,7 @@ const ops = require('./lib/ops');
 const pkg = require('./lib/pkg');
 const { DeployManager } = require('./lib/deploy');
 const { DomainManager } = require('./lib/domains');
+const { DnsManager } = require('./lib/dnsmanager');
 const { LaravelManager } = require('./lib/laravel');
 const { DatabaseManager } = require('./lib/databases');
 const { BackupManager } = require('./lib/backups');
@@ -53,6 +54,7 @@ function createApp(overrides = {}) {
   const servers = new ServerRegistry({ store, vault, config });
   const deploy = new DeployManager({ store, vault, servers, config });
   const domains = new DomainManager({ store, servers, deploy, config });
+  const dnsm = new DnsManager({ store, vault, domains, config });
   const laravel = new LaravelManager({ store, servers, config, runner: deploy.runner });
   const databases = new DatabaseManager({ servers, config });
   const compose = new ComposeManager({ config });
@@ -743,6 +745,62 @@ function createApp(overrides = {}) {
     note(ctx, 'cert_remove', site.domain);
     return { ok: true };
   });
+  // --- domain control: DNS accounts, records, subdomain → app, mail forwarding, health ---
+  const dnsQ = (ctx) => [q(ctx, 'account'), q(ctx, 'zone')];
+  route('GET', '/api/dns/accounts', 'admin', async () => ({ accounts: dnsm.list(), providers: [{ id: 'cloudflare', label: 'Cloudflare' }] }));
+  route('POST', '/api/dns/accounts', 'admin', async (ctx) => {
+    const r = await dnsm.add(await readJson(ctx.req), ctx.user.username);
+    note(ctx, 'dns_account_add', `${r.account.label}: ${r.account.name}`);
+    return r;
+  });
+  route('DELETE', '/api/dns/accounts', 'admin', async (ctx) => { const a = dnsm.remove(q(ctx, 'id')); note(ctx, 'dns_account_remove', a.name); return { ok: true }; });
+  route('GET', '/api/dns/zones', 'admin', async () => ({ accounts: await dnsm.zones() }));
+  route('GET', '/api/dns/records', 'admin', async (ctx) => dnsm.records(...dnsQ(ctx)));
+  route('POST', '/api/dns/records', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req); const r = await dnsm.saveRecord(b.account, b.zone, b.record || {});
+    note(ctx, 'dns_record_create', `${r.type} ${r.name}`);
+    return { record: r };
+  });
+  route('PUT', '/api/dns/records', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req); const r = await dnsm.saveRecord(b.account, b.zone, b.record || {}, String(b.id || ''));
+    note(ctx, 'dns_record_update', `${r.type} ${r.name}`);
+    return { record: r };
+  });
+  route('DELETE', '/api/dns/records', 'admin', async (ctx) => {
+    const [account, zone] = dnsQ(ctx); await dnsm.deleteRecord(account, zone, q(ctx, 'id'));
+    note(ctx, 'dns_record_delete', `${q(ctx, 'label') || q(ctx, 'id')}`);
+    return { ok: true };
+  });
+  scoped('POST', '/api/dns/subdomain', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req, 64 * 1024);
+    const r = await dnsm.assign({ ...b, accountId: b.account, zoneId: b.zone, serverId: ctx.srv.id }, ctx.user.username);
+    note(ctx, 'dns_subdomain', `${r.fqdn} → ${r.site.upstream.type}`);
+    return { fqdn: r.fqdn, record: r.record, recordKept: r.recordKept, replaced: r.replaced, site: domains.publicSite(r.site) };
+  });
+  scoped('GET', '/api/dns/health', 'admin', async (ctx) => {
+    const domain = q(ctx, 'domain').trim().toLowerCase();
+    if (!/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(domain)) throw httpError(400, 'Enter a domain name');
+    let zoneNameServers = []; let mailEnabled = false;
+    const [account, zone] = dnsQ(ctx);
+    if (account && zone) {
+      const p = dnsm.provider(account);
+      zoneNameServers = ((await p.zones().catch(() => [])).find((z) => z.id === zone) || {}).nameServers || [];
+      mailEnabled = !!(p.mail && (await p.mail.status(zone).catch(() => ({}))).enabled);
+    }
+    return dnsm.health(domain, { serverIps: await domains.serverIps(ctx.srv.id), zoneNameServers, mailEnabled });
+  });
+  route('GET', '/api/mail', 'admin', async (ctx) => dnsm.mailState(...dnsQ(ctx)));
+  route('POST', '/api/mail/enable', 'admin', async (ctx) => { const b = await readJson(ctx.req); const r = await dnsm.enableMail(b.account, b.zone); note(ctx, 'mail_enable', b.zone); return r; });
+  route('POST', '/api/mail/rules', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req); const r = await dnsm.saveRule(b.account, b.zone, b.rule || {}, b.id ? String(b.id) : undefined);
+    if (r.rule) note(ctx, 'mail_rule', `${r.rule.catchAll ? '*' : r.rule.address} → ${r.rule.to}`);
+    else note(ctx, 'mail_destination', `confirmation asked for ${r.address}`);
+    return r;
+  });
+  route('DELETE', '/api/mail/rules', 'admin', async (ctx) => { const [a, z] = dnsQ(ctx); await dnsm.deleteRule(a, z, q(ctx, 'id')); note(ctx, 'mail_rule_delete', q(ctx, 'label') || q(ctx, 'id')); return { ok: true }; });
+  route('PUT', '/api/mail/catchall', 'admin', async (ctx) => { const b = await readJson(ctx.req); const r = await dnsm.dropCatchAll(b.account, b.zone, b.enabled !== false); note(ctx, 'mail_catchall', b.enabled === false ? 'off' : 'reject'); return { rule: r }; });
+  route('POST', '/api/mail/resend', 'admin', async (ctx) => { const b = await readJson(ctx.req); await dnsm.resendAddress(b.account, b.zone, b.email); note(ctx, 'mail_destination', `confirmation re-sent to ${b.email}`); return { ok: true }; });
+
   scoped('GET', '/api/sites/dns', 'user', async (ctx) => domains.dns(siteOf(ctx, q(ctx, 'id'))));
   scoped('GET', '/api/sites/http', 'user', async (ctx) => domains.http(siteOf(ctx, q(ctx, 'id'))));
   scoped('GET', '/api/sites/logs', 'admin', async (ctx) => domains.logs(siteOf(ctx, q(ctx, 'id')), q(ctx, 'kind', 'access'), q(ctx, 'lines', 200)));
@@ -1192,13 +1250,13 @@ function createApp(overrides = {}) {
       if (status === 500) console.error('[panel] internal error:', err);
       if (res.headersSent) { res.destroy(); return undefined; }
       const msg = status === 500 ? 'Internal server error' : err.code === 'ENOENT' ? 'Not found' : err.code === 'EEXIST' ? 'Already exists' : err.code === 'EACCES' ? 'Permission denied' : err.message;
-      return sendJson(res, status, { error: msg });
+      return sendJson(res, status, err.reason ? { error: msg, reason: err.reason } : { error: msg });
     }
   }
 
   const server = http.createServer((req, res) => { handle(req, res); });
   server.requestTimeout = 0; // allow long uploads; body size is limited separately
-  return { server, config, auth, store, audit, servers, vault, deploy, domains, laravel, databases, mysql: mysqlp, security, backups };
+  return { server, config, auth, store, audit, servers, vault, deploy, domains, dnsm, laravel, databases, mysql: mysqlp, security, backups };
 }
 
 function main() {
