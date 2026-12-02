@@ -132,7 +132,7 @@ echo "@@STATE applied"
     const effective = {};
     for (const s of SETTINGS) if (eff[s.key.toLowerCase()] !== undefined) effective[s.key] = eff[s.key.toLowerCase()];
     const files = await this.listFiles(serverId);
-    return { settings: SETTINGS.map(({ re, ...s }) => s), effective, managed, port: Number(eff.port) || host.port || 22, user: host.username, readable: Object.keys(eff).length > 0, files, sshHost: host.kind === 'ssh' };
+    return { settings: SETTINGS.map(({ re, ...s }) => s), effective, managed, port: Number(eff.port) || host.port || 22, user: host.username || require('os').userInfo().username, readable: Object.keys(eff).length > 0, files, sshHost: host.kind === 'ssh' };
   }
 
   async applySettings(serverId, { set = {}, unset = [] } = {}) {
@@ -213,7 +213,7 @@ echo "@@STATE applied"
     const p = await this.keysPath(host);
     const r = await host.run('cat', [p]);
     const keys = this.parseKeys(r.ok ? r.stdout : '', this.panelFingerprint(serverId));
-    return { path: p, user: host.username, keys: keys.map(({ line, ...k }) => k) };
+    return { path: p, user: host.username || require('os').userInfo().username, keys: keys.map(({ line, ...k }) => k) };
   }
 
   async writeKeys(host, p, lines) {
