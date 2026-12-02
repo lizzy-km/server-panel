@@ -505,6 +505,7 @@ function pageAppDetail(id) {
     head.replaceChildren(h('div', { class: 'muted', style: { marginBottom: '6px' } }, h('a', { href: '#/deploy' }, '← All apps')),
       pageHeader(app.name, `${app.repoUrl.replace(/\.git$/, '')} @ ${app.branch}`,
         h('span', { class: 'badge ' + (['active', 'serving'].includes(status.active) ? 'ok' : ['inactive', 'failed', 'broken'].includes(status.active) ? 'bad' : '') }, app.mode === 'service' ? `service ${status.active}` : status.active),
+        (data.sites || []).length ? h('a', { class: 'btn', style: { textDecoration: 'none' }, href: `${data.sites[0].https ? 'https' : 'http'}://${data.sites[0].domain}`, target: '_blank', rel: 'noopener noreferrer', title: 'Open the site' }, 'Visit ↗') : null,
         admin ? act1('Deploy now', async () => { await deployNow(app, () => load()); }, 'primary', deployCmd(app)) : null,
         admin && app.mode === 'service' ? act1('Restart', async () => { await api('/api/apps/service', { method: 'POST', body: { id, action: 'restart' } }); toast('Restarted'); await load(false); drawHead(); }, '', `systemctl restart ${app.unit}`) : null,
         admin && app.mode === 'service' ? act1(status.active === 'active' ? 'Stop' : 'Start', async () => { await api('/api/apps/service', { method: 'POST', body: { id, action: status.active === 'active' ? 'stop' : 'start' } }); await load(false); drawHead(); }, status.active === 'active' ? 'danger' : '', `systemctl ${status.active === 'active' ? 'stop' : 'start'} ${app.unit}`) : null));
@@ -526,7 +527,15 @@ function pageAppDetail(id) {
     const current = rel.find((r) => r.current);
     const last = deploys[0];
     const webhook = isAdminUser() ? webhookCard() : null;
+    // what needs attention first: a failed last deploy, or the first-time steps
+    const failedNote = last && last.status === 'failed' ? h('div', { class: 'alert crit', style: { gridColumn: '1 / -1', display: 'flex', gap: '10px', alignItems: 'center' } }, h('span', { class: 'grow' }, `The last deploy failed${last.message ? `: ${last.message}` : ''}. ${current ? 'The previous release is still serving.' : ''}`), h('button', { class: 'sm', onclick: () => logModal(`Deploy ${shortSha(last.commit)}`, { url: `/api/deploys/log?id=${last.id}` }) }, 'View log')) : null;
+    const step = (done, title, detail, link) => h('li', { style: { display: 'flex', gap: '10px', margin: '6px 0' } }, h('span', { class: 'badge ' + (done ? 'ok' : ''), style: { alignSelf: 'flex-start' } }, done ? '✓' : '○'), h('div', {}, h('b', {}, title), h('div', { class: 'muted', style: { fontSize: '12.5px' } }, detail, link ? [' ', link] : null)));
+    const firstSteps = !deploys.length ? h('div', { class: 'card', style: { gridColumn: '1 / -1' } }, h('h2', {}, 'Getting this app online'), h('ol', { style: { listStyle: 'none', padding: 0, margin: 0 } },
+      step(false, 'Deploy it', 'Press “Deploy now”: the panel clones the repository, installs, builds, starts it and checks it answers.'),
+      step(!!app.envNames.length, 'Add its settings', 'Environment variables such as database passwords go on the Environment tab (stored encrypted).', h('a', { href: '#', onclick: (e) => { e.preventDefault(); tabId = 'env'; drawTabs(); } }, 'Open Environment')),
+      step(sites.length > 0, 'Give it a domain', 'Point a domain at it for a public address with HTTPS.', h('a', { href: '#/domains' }, 'Open Domains')))) : null;
     return h('div', { class: 'two' },
+      failedNote, firstSteps,
       h('div', { class: 'card' }, h('h2', {}, app.mode === 'service' ? 'Service' : app.mode === 'static' ? 'Website' : 'PHP application'), kv([
         ['Framework', (PRESET_LIST.find((p) => p.id === app.framework) || {}).label || app.framework],
         ['State', h('span', { class: 'badge ' + (['active', 'serving'].includes(status.active) ? 'ok' : 'bad') }, status.active)],
