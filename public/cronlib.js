@@ -150,4 +150,70 @@ function inferPreset(schedule) {
   return { preset: 'custom', custom: s };
 }
 
-if (typeof module !== 'undefined') module.exports = { parseCrontab, formatCrontab, describeCron, buildSchedule, checkSchedule, parseJob, inferPreset, escapeCommand, unescapeCommand };
+
+// ---- when does it run next? (wall-clock arithmetic: a Date whose UTC fields hold the SERVER's local time, so no time zone is involved)
+const MONTH_NAMES = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MACROS = { '@yearly': '0 0 1 1 *', '@annually': '0 0 1 1 *', '@monthly': '0 0 1 * *', '@weekly': '0 0 * * 0', '@daily': '0 0 * * *', '@midnight': '0 0 * * *', '@hourly': '0 * * * *' };
+/** One field -> a Set of allowed values, or null when it uses syntax this preview does not handle (L, W, #, ?). */
+function fieldSet(text, min, max, names) {
+  const out = new Set();
+  const num = (t) => { const x = String(t).toLowerCase(); if (/^\d+$/.test(x)) return Number(x); const i = names ? names.indexOf(x.slice(0, 3)) : -1; return i >= 0 && /^[a-z]+$/.test(x) ? i + (names === MONTH_NAMES ? 1 : 0) : NaN; };
+  for (const part of String(text).split(',')) {
+    const m = /^(\*|[^/]+)(?:\/(\d+))?$/.exec(part);
+    if (!m) return null;
+    const step = m[2] ? Number(m[2]) : 1; if (!step) return null;
+    let lo; let hi;
+    if (m[1] === '*') { lo = min; hi = max; }
+    else if (m[1].includes('-')) { const [a, b] = m[1].split('-'); lo = num(a); hi = num(b); }
+    else { lo = num(m[1]); hi = m[2] ? max : lo; }
+    if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo < min - (max === 6 ? 0 : 0) || hi > (max === 6 ? 7 : max) || lo > hi) return null;
+    for (let v = lo; v <= hi; v += step) out.add(max === 6 && v === 7 ? 0 : v);
+  }
+  return out;
+}
+/** The next time `schedule` fires after `now` (both in the server's wall clock), or null (for @reboot and for schedules this cannot work out). */
+function nextRun(schedule, now) {
+  let s = String(schedule).trim();
+  if (s.toLowerCase() === '@reboot') return null;
+  if (MACROS[s.toLowerCase()]) s = MACROS[s.toLowerCase()];
+  const f = s.split(/\s+/);
+  if (f.length !== 5) return null;
+  const mi = fieldSet(f[0], 0, 59); const hr = fieldSet(f[1], 0, 23); const dm = fieldSet(f[2], 1, 31); const mo = fieldSet(f[3], 1, 12, MONTH_NAMES); const dw = fieldSet(f[4], 0, 6, DAY_ABBR);
+  if (!mi || !hr || !dm || !mo || !dw || !mi.size || !hr.size) return null;
+  const domAny = f[2] === '*' || f[2].startsWith('*/') ? f[2] === '*' : false; const dowAny = f[4] === '*';
+  const dayOk = (d) => {
+    const a = dm.has(d.getUTCDate()); const b = dw.has(d.getUTCDay());
+    if (f[2] === '*' && f[4] === '*') return true;
+    if (f[2] === '*') return b; if (f[4] === '*') return a;
+    return a || b; // both restricted: either may match (that is what cron does)
+  };
+  void domAny; void dowAny;
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours(), now.getUTCMinutes() + 1, 0));
+  const day0 = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate());
+  for (let i = 0; i <= 366 * 5; i++) {
+    const d = new Date(day0 + i * 86400000);
+    if (!mo.has(d.getUTCMonth() + 1) || !dayOk(d)) continue;
+    for (const h of [...hr].sort((a, b) => a - b)) {
+      for (const m of [...mi].sort((a, b) => a - b)) {
+        const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h, m, 0));
+        if (t >= start) return t;
+      }
+    }
+  }
+  return null;
+}
+/** "in 5 min", "in 3 h", "tomorrow 03:00", "Mon 03:00", "12 Jan 03:00": how far away the next run is. */
+function describeNext(next, now) {
+  if (!next) return '';
+  const mins = Math.round((next - now) / 60000);
+  const hm = `${pad(next.getUTCHours())}:${pad(next.getUTCMinutes())}`;
+  if (mins < 60) return `in ${Math.max(1, mins)} min`;
+  if (mins < 360) return `in ${Math.floor(mins / 60)} h ${mins % 60 ? `${mins % 60} min` : ''}`.trim();
+  const dayDiff = Math.round((Date.UTC(next.getUTCFullYear(), next.getUTCMonth(), next.getUTCDate()) - Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())) / 86400000);
+  if (dayDiff === 0) return `today ${hm}`;
+  if (dayDiff === 1) return `tomorrow ${hm}`;
+  if (dayDiff < 7) return `${DAYS[next.getUTCDay()].slice(0, 3)} ${hm}`;
+  return `${next.getUTCDate()} ${MONTH_NAMES[next.getUTCMonth()][0].toUpperCase()}${MONTH_NAMES[next.getUTCMonth()].slice(1)} ${hm}`;
+}
+
+if (typeof module !== 'undefined') module.exports = { parseCrontab, formatCrontab, describeCron, buildSchedule, checkSchedule, parseJob, inferPreset, escapeCommand, unescapeCommand, nextRun, describeNext };

@@ -128,3 +128,38 @@ test('cron: editing a job finds the matching form choice again', () => {
   }
   assert.equal(buildSchedule(inferPreset('0 0 1 1 *')), '0 0 1 1 *', 'custom keeps the expression');
 });
+
+test('nextRun: the next time a schedule fires, in the server wall clock', () => {
+  const L = require('../public/cronlib.js');
+  const at = (iso) => new Date(iso + 'Z');
+  const iso = (d) => (d ? d.toISOString().slice(0, 16) : null);
+  const now = at('2026-12-02T02:42:30'); // a Wednesday
+  assert.equal(iso(L.nextRun('* * * * *', now)), '2026-12-02T02:43');
+  assert.equal(iso(L.nextRun('*/5 * * * *', now)), '2026-12-02T02:45');
+  assert.equal(iso(L.nextRun('30 2 * * *', now)), '2026-12-03T02:30', 'already past today: tomorrow');
+  assert.equal(iso(L.nextRun('0 3 * * *', now)), '2026-12-02T03:00');
+  assert.equal(iso(L.nextRun('0 4 * * 1', now)), '2026-12-07T04:00', 'next Monday');
+  assert.equal(iso(L.nextRun('0 4 * * mon', now)), '2026-12-07T04:00', 'day names');
+  assert.equal(iso(L.nextRun('0 4 * * 7', now)), '2026-12-06T04:00', '7 is Sunday too');
+  assert.equal(iso(L.nextRun('0 9 * * 1-5', at('2026-12-04T10:00'))), '2026-12-07T09:00', 'Friday after 9: Monday');
+  assert.equal(iso(L.nextRun('0 0 1 * *', now)), '2027-01-01T00:00');
+  assert.equal(iso(L.nextRun('0 0 29 2 *', now)), '2028-02-29T00:00', 'a leap day');
+  assert.equal(iso(L.nextRun('15 8,20 * * *', now)), '2026-12-02T08:15');
+  assert.equal(iso(L.nextRun('0 */6 * * *', now)), '2026-12-02T06:00');
+  assert.equal(iso(L.nextRun('0 0 1 jan *', now)), '2027-01-01T00:00', 'month names');
+  assert.equal(iso(L.nextRun('0 12 13 * 5', at('2026-12-02T00:00'))), '2026-12-04T12:00', 'day-of-month AND day-of-week both set: either one fires');
+  assert.equal(iso(L.nextRun('@daily', now)), '2026-12-03T00:00'); assert.equal(iso(L.nextRun('@hourly', now)), '2026-12-02T03:00');
+  assert.equal(iso(L.nextRun('@weekly', now)), '2026-12-06T00:00'); assert.equal(iso(L.nextRun('@monthly', now)), '2027-01-01T00:00');
+  assert.equal(L.nextRun('@reboot', now), null);
+  for (const odd of ['0 0 L * *', '0 0 * * 1#2', '0 0 31W * *', '61 * * * *', '* * * *', '0 0 31 2 *', 'nonsense']) assert.equal(L.nextRun(odd, now), null, odd);
+});
+
+test('describeNext: a human way to say how far away it is', () => {
+  const L = require('../public/cronlib.js');
+  const now = new Date('2026-12-02T02:42:30Z');
+  const d = (iso) => L.describeNext(new Date(iso + 'Z'), now);
+  assert.equal(d('2026-12-02T02:43:00'), 'in 1 min'); assert.equal(d('2026-12-02T03:30:00'), 'in 48 min');
+  assert.equal(d('2026-12-02T05:00:00'), 'in 2 h 18 min'); assert.equal(d('2026-12-02T09:30:00'), 'today 09:30');
+  assert.equal(d('2026-12-03T03:00:00'), 'tomorrow 03:00'); assert.equal(d('2026-12-07T04:00:00'), 'Mon 04:00'); assert.equal(d('2027-01-01T00:00:00'), '1 Jan 00:00');
+  assert.equal(L.describeNext(null, now), '');
+});
