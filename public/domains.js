@@ -275,8 +275,11 @@ function pageDomains() {
   const box = h('div', { class: 'card' });
   let apps = [];
   const strip = h('div', { class: 'strip hidden' });
-  const search = h('input', { class: 'grow', placeholder: 'Filter domains…', 'aria-label': 'Filter domains', oninput: () => load().catch(() => {}) });
+  const search = h('input', { class: 'grow', placeholder: 'Filter domains…', 'aria-label': 'Filter domains', oninput: () => draw() });
   const certs = {}; // site id -> certificate status, filled in as the per-site checks arrive
+  let view = 'all'; const sortState = { key: 'domain', dir: 'asc' };
+  const needsAttention = (x) => { const c = certs[x.id]; return !!x.tls && !!c && (c.present === false || (c.daysLeft !== null && c.daysLeft < 14)); };
+  const servesLabel = (x) => { const a = x.upstream && x.upstream.type === 'app' ? apps.find((y) => y.id === x.upstream.appId) : null; return a ? `App · ${a.name}` : x.upstreamLabel; };
   const drawStrip = (rows) => {
     const https = rows.filter((x) => x.tls).length; const known = rows.filter((x) => x.tls && certs[x.id] !== undefined);
     const bad = known.filter((x) => { const c = certs[x.id]; return c && (c.present === false || (c.daysLeft !== null && c.daysLeft < 0)); }).length;
@@ -286,23 +289,35 @@ function pageDomains() {
     strip.replaceChildren(h('span', { class: 'label' }, `${rows.length} domain${rows.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `${https} with HTTPS${rows.length - https ? ` · ${rows.length - https} without` : ''}${paths ? ` · ${paths} extra path${paths === 1 ? '' : 's'}` : ''}`),
       bad ? h('span', { class: 'badge bad' }, `${bad} certificate${bad === 1 ? '' : 's'} expired or missing`) : null, soon ? h('span', { class: 'badge warn' }, `${soon} expire${soon === 1 ? 's' : ''} within 14 days`) : null);
   };
+  let lastR = null; let certsSettled = false;
   async function load() {
     const [r, a] = await Promise.all([api('/api/sites'), api('/api/apps')]);
-    apps = a.apps;
+    apps = a.apps; lastR = r; certsSettled = false;
+    draw();
+  }
+  function draw() {
+    const r = lastR;
+    if (!r) return;
     const q = search.value.trim().toLowerCase();
     const all = r.sites;
-    const rows = all.filter((x) => !q || `${x.domain} ${(x.aliases || []).join(' ')} ${x.upstreamLabel}`.toLowerCase().includes(q));
+    const noHttps = all.filter((x) => !x.tls).length; const attention = all.filter(needsAttention).length;
+    const views = [['all', 'All', all.length], ['nohttps', 'No HTTPS', noHttps], ['attention', 'Certificate attention', attention]].filter(([v, , n]) => v === 'all' || n > 0);
+    if (!views.some(([v]) => v === view)) view = 'all';
+    const rows = sortable(all.filter((x) => (view === 'all' || (view === 'nohttps' && !x.tls) || (view === 'attention' && needsAttention(x))) && (!q || `${x.domain} ${(x.aliases || []).join(' ')} ${servesLabel(x)} ${(x.routes || []).map((rt) => rt.path).join(' ')}`.toLowerCase().includes(q))).map((x) => ({ ...x, serves: servesLabel(x) })), sortState.key, sortState.dir);
     if (all.length) drawStrip(all); else strip.className = 'strip hidden';
-    box.replaceChildren(h('h2', {}, `Domains (${all.length})`), all.length > 6 ? h('div', { class: 'toolbar' }, search) : null, rows.length ? dataTable({
+    const hadFocus = document.activeElement === search;
+    box.replaceChildren(h('h2', {}, `Domains (${all.length})`), all.length > 1 ? h('div', { class: 'toolbar' }, all.length > 6 ? search : null, views.length > 1 ? h('div', { class: 'pills', role: 'group', 'aria-label': 'Show domains' }, views.map(([v, l, n]) => h('button', { class: 'pill' + (view === v ? ' active' : ''), 'aria-pressed': String(view === v), onclick: () => { view = v; draw(); } }, l, h('span', { class: 'cnt' }, n)))) : null) : null, rows.length ? dataTable({
+      sort: { key: sortState.key, dir: sortState.dir, onSort: (k) => { sortState.dir = sortState.key === k && sortState.dir === 'asc' ? 'desc' : 'asc'; sortState.key = k; draw(); } },
       columns: [
         { key: 'domain', label: 'Domain', phone: 'title', render: (x) => h('span', {}, h('a', { href: `#/domains/${x.id}` }, x.domain), x.aliases.length ? h('span', { class: 'muted' }, ` +${x.aliases.length}`) : null) },
-        { key: 'upstreamLabel', label: 'Serves', phone: 'hide' },
-        { key: 'tls', label: 'HTTPS', sortable: false, render: (x) => { const holder = h('span', {}, x.tls ? h('span', { class: 'badge ok' }, 'HTTPS') : h('span', { class: 'badge' }, 'no HTTPS')); if (x.tls) api(`/api/sites/detail?id=${x.id}`).then((d) => { const c = (d.status && d.status.certificate) || null; certs[x.id] = c; holder.replaceChildren(certBadge(c)); drawStrip(all); }).catch(() => {}); return holder; } },
+        { key: 'serves', label: 'Serves', phone: 'hide', render: (x) => h('span', {}, x.serves, (x.routes || []).length ? h('span', { class: 'badge', style: { marginLeft: '6px' }, title: x.routes.map((rt) => rt.path).join(', ') }, `+${x.routes.length} path${x.routes.length === 1 ? '' : 's'}`) : null) },
+        { key: 'tls', label: 'HTTPS', sortable: false, render: (x) => { const holder = h('span', {}, x.tls ? (certs[x.id] !== undefined ? certBadge(certs[x.id]) : h('span', { class: 'badge ok' }, 'HTTPS')) : h('span', { class: 'badge' }, 'no HTTPS')); if (x.tls && certs[x.id] === undefined) api(`/api/sites/detail?id=${x.id}`).then((d) => { const c = (d.status && d.status.certificate) || null; certs[x.id] = c; holder.replaceChildren(certBadge(c)); drawStrip(all); if (!certsSettled && all.every((y) => !y.tls || certs[y.id] !== undefined)) { certsSettled = true; draw(); } }).catch(() => {}); return holder; } },
       ],
       rows, empty: '', rowActions: (x) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
         h('a', { class: 'btn sm', style: { textDecoration: 'none', fontSize: '12px', padding: '3px 9px' }, href: `${x.tls ? 'https' : 'http'}://${x.domain}`, target: '_blank', rel: 'noopener noreferrer' }, 'Visit ↗'),
-        h('button', { class: 'sm', onclick: () => { location.hash = `#/domains/${x.id}`; } }, 'Manage')),
-    }) : all.length ? h('div', { class: 'empty' }, 'No domain matches') : h('div', { class: 'empty' }, admin ? h('div', {}, h('p', {}, 'No domains yet.'), h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'A domain puts an app or a website behind nginx with a free HTTPS certificate. Point the domain’s DNS at this server first, then add it here.'), h('button', { class: 'primary', onclick: () => document.querySelector('[data-add-domain]') && document.querySelector('[data-add-domain]').click() }, 'Add your first domain')) : 'No domains yet.'));
+        h('button', { class: 'sm', onclick: () => { location.hash = `#/domains/${x.id}`; } }, x.tls ? 'Manage' : 'Get HTTPS')),
+    }) : all.length ? h('div', { class: 'empty' }, 'No domain matches') : h('div', { class: 'empty' }, admin ? h('div', {}, h('p', {}, 'No domains yet.'), h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'A domain puts an app or a website behind nginx with a free HTTPS certificate. Point the domain’s DNS at this server first, then add it here. With a Cloudflare account connected, DNS & Email can create the DNS record for you.'), h('div', { class: 'row', style: { justifyContent: 'center' } }, h('button', { class: 'primary', onclick: () => document.querySelector('[data-add-domain]') && document.querySelector('[data-add-domain]').click() }, 'Add your first domain'), h('a', { class: 'btn', style: { textDecoration: 'none' }, href: '#/dns' }, 'DNS & Email'))) : 'No domains yet.'));
+    if (hadFocus) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
   }
   load().catch(fail);
   const add = () => {
@@ -316,7 +331,7 @@ function pageDomains() {
       catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
     });
   };
-  return h('div', {}, pageHeader('Domains', `nginx sites, HTTPS certificates and DNS checks on ${(currentServer() || {}).name || 'this server'}`, admin ? h('button', { class: 'primary', 'data-add-domain': '1', cmd: 'panel: opens the form. Nothing runs until you press Add domain inside it.', onclick: add }, 'Add domain') : null),
+  return h('div', {}, pageHeader('Domains', `nginx sites, HTTPS certificates and DNS checks on ${(currentServer() || {}).name || 'this server'}`, admin ? h('a', { class: 'btn', style: { textDecoration: 'none' }, href: '#/dns', title: 'DNS records, subdomains and mail forwarding' }, 'DNS & Email') : null, admin ? h('button', { class: 'primary', 'data-add-domain': '1', cmd: 'panel: opens the form. Nothing runs until you press Add domain inside it.', onclick: add }, 'Add domain') : null),
     strip, nginxCard(() => load().catch(() => {})), box, admin ? discoveryCard((site) => { location.hash = `#/domains/${site.id}`; }) : '');
 }
 
@@ -338,8 +353,9 @@ function pageDomainDetail(id) {
 
   function drawHead() {
     const { site } = data;
+    const app = site.upstream && site.upstream.type === 'app' ? apps.find((y) => y.id === site.upstream.appId) : null;
     head.replaceChildren(h('div', { class: 'muted', style: { marginBottom: '6px' } }, h('a', { href: '#/domains' }, '← All domains')),
-      pageHeader(site.domain, `${site.upstreamLabel}${site.aliases.length ? ` · aliases: ${site.aliases.join(', ')}` : ''}`,
+      pageHeader(site.domain, h('span', {}, app ? h('span', {}, 'App ', h('a', { href: `#/deploy/${app.id}` }, app.name)) : site.upstreamLabel, site.aliases.length ? ` · aliases: ${site.aliases.join(', ')}` : ''),
         certBadge(data.status && data.status.certificate),
         h('a', { class: 'btn', style: { textDecoration: 'none' }, href: `${site.tls ? 'https' : 'http'}://${site.domain}`, target: '_blank', rel: 'noopener noreferrer' }, 'Visit ↗')));
   }

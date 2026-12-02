@@ -368,3 +368,5 @@ button.star.on svg, .star.on svg { fill: #f5b301; stroke: #f5b301; }
 .lvrow .msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
 .lvrow[open] .msg { white-space: normal; overflow-wrap: anywhere; }
 .lvbody { padding: 4px 10px 10px; }
+
+.clip { display: inline-block; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
