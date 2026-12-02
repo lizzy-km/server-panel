@@ -80,7 +80,7 @@ function laravelCard(onChange) {
           { key: 'path', label: 'Folder', render: (x) => h('span', { class: 'mono' }, x.path) },
           { key: 'sites', label: 'Domains', sortable: false, render: (x) => (x.sites.length ? x.sites.map((s, i) => [i ? ', ' : '', h('a', { href: `#/domains/${s.id}` }, `${s.domain}${s.path || ''}`), s.https ? ' 🔒' : '']) : h('span', { class: 'muted' }, '–')) },
         ],
-        rows: apps, empty: '', rowActions: (x) => h('button', { class: 'sm', onclick: () => { location.hash = `#/deploy/laravel/${x.id}`; } }, 'Manage'),
+        rows: apps, empty: '', rowActions: (x) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } }, isAdminUser() ? h('button', { class: 'sm', cmd: 'panel: opens the app and its Re-deploy form (nothing runs until you confirm)', onclick: () => { try { sessionStorage.setItem('laravel.redeploy', x.id); } catch { /* ignore */ } location.hash = `#/deploy/laravel/${x.id}`; } }, 'Re-deploy…') : null, h('button', { class: 'sm', onclick: () => { location.hash = `#/deploy/laravel/${x.id}`; } }, 'Manage')),
       }) : h('div', { class: 'muted' }, isAdminUser() ? 'Already running a Laravel app on this server? Add it here to see its status, run artisan commands, edit its .env and read its logs, without changing anything.' : 'No Laravel apps added yet.'));
     if (onChange) onChange(apps);
   }
@@ -132,7 +132,17 @@ function pageLaravelDetail(id) {
   function overview() {
     const { info, app } = data;
     const warns = laravelWarnings(info, app);
+    const pill = (label, value, level, tip) => h('span', { class: 'badge ' + (level || ''), title: tip || '', style: { marginRight: '6px' } }, `${label}: ${value}`);
+    const glance = h('div', { class: 'strip', style: { flexWrap: 'wrap', gap: '6px' } },
+      pill('Environment', info.env.appEnv || '?', info.env.appEnv === 'production' ? 'ok' : 'warn'),
+      pill('Debug', info.env.debug === 'true' ? 'on' : 'off', info.env.debug === 'true' && info.env.appEnv === 'production' ? 'bad' : (info.env.debug === 'true' ? 'warn' : 'ok'), 'APP_DEBUG shows stack traces to visitors: it must be off in production'),
+      pill('Site', info.maintenance ? 'maintenance mode' : 'live', info.maintenance ? 'warn' : 'ok'),
+      pill('Queue workers', info.workers.length ? String(info.workers.length) : (['sync', 'null', null, ''].includes(info.env.queue) ? 'not needed' : 'none'), info.workers.length || ['sync', 'null', null, ''].includes(info.env.queue) ? 'ok' : 'warn', info.workers.join(', ')),
+      pill('Scheduler', info.scheduler.length ? 'cron entry found' : 'no cron entry', info.scheduler.length ? 'ok' : '', 'Needed only if the app uses scheduled tasks'),
+      pill('Config cache', info.configCached ? 'on' : 'off', ''),
+      info.git ? pill('Code', `${info.git.branch || '?'} @ ${shortSha(info.git.commit)}${info.git.dirty ? ` (+${info.git.dirty} edited)` : ''}`, info.git.dirty ? 'warn' : '') : null);
     return h('div', {},
+      glance,
       warns.length ? h('div', { class: 'card', style: { marginBottom: '14px' } }, h('h2', {}, `Things to look at (${warns.length})`), h('ul', { class: 'note-list', style: { color: 'var(--text)' } }, warns.map((x) => h('li', {}, x)))) : h('div', { class: 'alert', style: { background: 'var(--ok-bg)', color: 'var(--ok)' } }, '✓ No problems detected'),
       h('div', { class: 'two' },
         h('div', { class: 'card' }, h('h2', {}, 'Application'), factsTable(info)),
@@ -243,16 +253,25 @@ function pageLaravelDetail(id) {
     const cancel = h('button', { class: 'hidden' }, 'Cancel');
     const show = (m) => { err.textContent = m || ''; err.classList.toggle('hidden', !m); };
     const lock = () => { area.disabled = true; area.value = ''; for (const b of [save, apply, cancel]) b.classList.add('hidden'); reveal.classList.remove('hidden'); show(''); };
-    reveal.onclick = act(reveal, async () => { const r = await api(`/api/laravel/env?id=${id}`); area.value = r.content; area.disabled = false; area.focus(); reveal.classList.add('hidden'); for (const b of [save, apply, cancel]) b.classList.remove('hidden'); });
+    let orig = '';
+    reveal.onclick = act(reveal, async () => { const r = await api(`/api/laravel/env?id=${id}`); orig = r.content; area.value = r.content; area.disabled = false; area.focus(); reveal.classList.add('hidden'); for (const b of [save, apply, cancel]) b.classList.remove('hidden'); });
     cancel.onclick = lock;
-    const put = async (applyNow, force) => {
+    // which settings change (names only: values can be secrets)
+    const keysOf = (t) => Object.fromEntries(String(t).split('\n').map((l) => /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(l)).filter(Boolean).map((m) => [m[1], m[2].trim()]));
+    const changes = () => { const a = keysOf(orig); const b = keysOf(area.value); return { added: Object.keys(b).filter((k) => !(k in a)), removed: Object.keys(a).filter((k) => !(k in b)), changed: Object.keys(b).filter((k) => k in a && a[k] !== b[k]) }; };
+    const put = async (applyNow, force, confirmed) => {
       show('');
+      if (!confirmed) {
+        const c = changes(); const n = c.added.length + c.removed.length + c.changed.length;
+        if (!n && area.value === orig) { toast('Nothing changed'); return; }
+        if (n && !(await confirmDialog(applyNow ? 'Save and apply these changes?' : 'Save these changes?', [c.changed.length ? `Changed: ${c.changed.join(', ')}` : '', c.added.length ? `Added: ${c.added.join(', ')}` : '', c.removed.length ? `Removed: ${c.removed.join(', ')}` : '', applyNow ? 'The config cache is rebuilt and queue workers restart, so the app uses them at once.' : 'The app keeps its old values until the config cache is rebuilt (use Save & apply for that).'].filter(Boolean).join('\n'), applyNow ? 'Save & apply' : 'Save', false))) return;
+      }
       try {
         const r = await api('/api/laravel/env', { method: 'PUT', body: { id, content: area.value, apply: applyNow, force } });
         toast(applyNow ? (r.healthy ? 'Saved. Config cache refreshed and queue workers restarted.' : 'Saved, but a follow-up command failed. See Commands.') : 'Saved to .env (backup: .env.panel-bak)', applyNow && !r.healthy);
         await load(false, true);
       } catch (e) {
-        if (/APP_KEY/.test(e.message) && await confirmDialog('APP_KEY is missing', e.message, 'Save anyway')) return put(applyNow, true);
+        if (/APP_KEY/.test(e.message) && await confirmDialog('APP_KEY is missing', e.message, 'Save anyway')) return put(applyNow, true, true);
         show(e.message);
       }
     };
@@ -266,23 +285,43 @@ function pageLaravelDetail(id) {
   }
 
   function logs() {
-    const out = h('pre', { class: 'out' }, 'Loading…');
-    const file = h('select', { onchange: refresh });
-    const lines = h('select', { onchange: refresh }, [200, 500, 1000, 3000].map((n) => h('option', { value: n }, `${n} lines`)));
-    const filter = h('input', { class: 'grow', placeholder: 'Filter (e.g. ERROR, a request id, an exception)…', oninput: () => { clearTimeout(filter.t); filter.t = setTimeout(refresh, 350); } });
-    const follow = h('input', { type: 'checkbox' });
+    const list = h('div', { class: 'lvlog' }, h('div', { class: 'muted' }, 'Loading…'));
+    const status = h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '8px 2px' } });
+    const file = h('select', { 'aria-label': 'Log file', onchange: () => refresh() });
+    const lines = h('select', { 'aria-label': 'How many lines', onchange: () => refresh() }, [500, 1000, 3000, 5000].map((n) => h('option', { value: n }, `${n} lines`)));
+    const filter = h('input', { class: 'grow', placeholder: 'Search (an error message, a class, a request id)…', 'aria-label': 'Search', oninput: () => draw() });
+    const follow = h('input', { type: 'checkbox', class: 'switch', id: 'lv-follow', 'aria-label': 'Follow new entries' });
+    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' });
+    let entries = []; let view = 'all'; const open = new Set();
+    function draw() {
+      const q = filter.value.trim().toLowerCase();
+      const errs = entries.filter((e) => isErrorLevel(e.level)).length; const warns = entries.filter((e) => isWarningLevel(e.level)).length;
+      seg.replaceChildren(...[['all', 'All', entries.length], ['errors', 'Errors', errs], ['warnings', 'Warnings and errors', errs + warns]].map(([v, label, n]) => h('button', { class: (view === v ? 'active ' : '') + (v === 'errors' && n ? 'has-failed' : ''), 'aria-pressed': String(view === v), onclick: () => { view = v; draw(); } }, label, h('span', { class: 'cnt' }, String(n)))));
+      const pick = { all: () => true, errors: (e) => isErrorLevel(e.level), warnings: (e) => isErrorLevel(e.level) || isWarningLevel(e.level) }[view];
+      const shown = entries.filter((e) => pick(e) && (!q || `${e.message}\n${e.trace.join('\n')}`.toLowerCase().includes(q))).reverse(); // newest first
+      status.textContent = `${shown.length} of ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}${errs ? ` · ${errs} error${errs === 1 ? '' : 's'}` : ''} · updated ${new Date().toLocaleTimeString()}${follow.checked ? ' · following' : ''}`;
+      list.replaceChildren(...(shown.length ? shown.slice(0, 300).map((e, i) => {
+        const key = `${e.time}|${e.message.slice(0, 60)}`; const isOpen = open.has(key);
+        const sev = isErrorLevel(e.level) ? 'bad' : isWarningLevel(e.level) ? 'warn' : '';
+        const full = [`[${e.time}] ${e.env}.${e.level.toUpperCase()}: ${e.message}`, ...e.trace].join('\n');
+        return h('details', { class: 'lvrow', open: isOpen, ontoggle: (ev) => { if (ev.target.open) open.add(key); else open.delete(key); } },
+          h('summary', {}, h('span', { class: 't mono' }, e.time ? e.time.replace('T', ' ').slice(0, 19) : '…'), h('span', { class: 'badge ' + sev }, e.level || 'earlier'), h('span', { class: 'msg' }, entryTitle(e))),
+          h('div', { class: 'lvbody' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('span', { class: 'muted', style: { fontSize: '12px' } }, e.trace.length ? `${e.trace.length} more line${e.trace.length === 1 ? '' : 's'} (stack trace)` : 'No stack trace'), h('button', { class: 'sm', onclick: async () => { try { await navigator.clipboard.writeText(full); toast('Copied'); } catch { toast('Select the text and press Ctrl+C', true); } } }, 'Copy')),
+            h('pre', { class: 'out', style: { maxHeight: '45vh', overflow: 'auto', whiteSpace: 'pre-wrap' } }, full)));
+      }) : [h('div', { class: 'muted', style: { padding: '8px 2px' } }, entries.length ? 'Nothing matches.' : 'No log entries yet. A healthy app is quiet.')]));
+      if (shown.length > 300) list.append(h('div', { class: 'muted', style: { padding: '8px 2px' } }, `Showing the newest 300 of ${shown.length}. Search or pick Errors to narrow it down.`));
+    }
     async function refresh() {
       if (!file.value) return;
       try {
-        const r = await api(`/api/laravel/logs?id=${id}&file=${encodeURIComponent(file.value)}&lines=${lines.value}&q=${encodeURIComponent(filter.value)}`);
-        const atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
-        out.textContent = r.output || '(no matching lines)';
-        if (atEnd || !out.dataset.seen) { out.scrollTop = out.scrollHeight; out.dataset.seen = '1'; }
-      } catch (e) { out.textContent = e.message; }
+        const r = await api(`/api/laravel/logs?id=${id}&file=${encodeURIComponent(file.value)}&lines=${lines.value}`);
+        entries = parseLaravelLog(r.output || ''); draw();
+      } catch (e) { list.replaceChildren(h('div', { class: 'alert crit' }, e.message)); }
     }
-    api(`/api/laravel/logfiles?id=${id}`).then((r) => { file.replaceChildren(...r.files.map((f) => h('option', { value: f.name }, `${f.name} (${fmt.bytes(f.size)})`))); if (!r.files.length) out.textContent = 'No log files in storage/logs yet.'; refresh(); }).catch((e) => { out.textContent = e.message; });
+    api(`/api/laravel/logfiles?id=${id}`).then((r) => { file.replaceChildren(...r.files.map((f) => h('option', { value: f.name }, `${f.name} (${fmt.bytes(f.size)})`))); if (!r.files.length) { list.replaceChildren(h('div', { class: 'muted' }, 'No log files in storage/logs yet. A healthy app is quiet.')); return; } refresh(); }).catch((e) => { list.replaceChildren(h('div', { class: 'alert crit' }, e.message)); });
     poll(() => (follow.checked ? refresh() : null), 3000);
-    return h('div', {}, h('div', { class: 'toolbar' }, file, lines, filter, h('label', { class: 'row' }, follow, 'Follow'), h('button', { cmd: 'tail -c <size> <app>/storage/logs/<chosen log file>', onclick: refresh }, 'Refresh')), out);
+    return h('div', {}, h('div', { class: 'toolbar' }, seg, file, lines, h('label', { class: 'row', for: 'lv-follow', style: { gap: '6px' } }, follow, 'Follow'), h('button', { cmd: 'tail -c <size> <app>/storage/logs/<chosen log file>', onclick: refresh }, 'Refresh')),
+      h('div', { class: 'toolbar' }, filter), status, list);
   }
 
   function settings() {
@@ -293,7 +332,8 @@ function pageLaravelDetail(id) {
       admin ? h('div', { style: { marginTop: '14px' } }, forget) : null);
   }
 
-  load().catch((e) => { root.replaceChildren(h('div', { class: 'notice' }, e.message), h('p', {}, h('a', { href: '#/deploy' }, '← Back to apps'))); });
+  load().then(() => { try { if (sessionStorage.getItem('laravel.redeploy') === id) { sessionStorage.removeItem('laravel.redeploy'); if (admin) redeployDialog(); } } catch { /* ignore */ } })
+    .catch((e) => { root.replaceChildren(h('div', { class: 'notice' }, e.message), h('p', {}, h('a', { href: '#/deploy' }, '← Back to apps'))); });
   poll(async () => { await load(false); }, 15000);
   return root;
 }

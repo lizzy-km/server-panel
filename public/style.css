@@ -357,3 +357,13 @@ button.star.on svg, .star.on svg { fill: #f5b301; stroke: #f5b301; }
 .logview.nowrap .ll { white-space: pre; overflow-wrap: normal; }
 
 .bad-text { color: #f87171; }
+
+/* Laravel log entries */
+.lvlog { display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); }
+.lvrow { min-width: 0; border: 1px solid var(--line, #2a2f3a); border-radius: 8px; background: var(--panel, transparent); }
+.lvrow > summary { display: flex; gap: 10px; align-items: baseline; padding: 6px 10px; cursor: pointer; list-style: none; }
+.lvrow > summary::-webkit-details-marker { display: none; }
+.lvrow .t { color: var(--muted, #8a91a0); font-size: 12px; white-space: nowrap; }
+.lvrow .msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
+.lvrow[open] .msg { white-space: normal; overflow-wrap: anywhere; }
+.lvbody { padding: 4px 10px 10px; }
