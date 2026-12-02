@@ -275,8 +275,9 @@ function createApp(overrides = {}) {
   scoped('POST', '/api/packages/upgrade', 'admin', async (ctx) => {
     const b = await readJson(ctx.req);
     note(ctx, 'package_upgrade', b.securityOnly ? 'security updates' : (Array.isArray(b.packages) && b.packages.length ? b.packages.slice(0, 20).map(String).join(' ') : 'all packages'));
-    return pkg.upgrade(ctx.srv.host, { packages: b.packages || [], securityOnly: !!b.securityOnly });
+    return pkg.startUpgrade(ctx.srv.host, deploy.runner, { packages: b.packages || [], securityOnly: !!b.securityOnly });
   });
+  scoped('GET', '/api/packages/history', 'admin', async (ctx) => pkg.history(ctx.srv.host));
 
   // --- docker ---
   scoped('GET', '/api/docker', 'user', async (ctx) => ops.dockerOverview(ctx.srv.host));
@@ -1089,6 +1090,22 @@ function createApp(overrides = {}) {
     const b = await readJson(ctx.req);
     auth.setPassword(String(b.id), b.password);
     note(ctx, 'user_password_reset', b.id);
+    return { ok: true };
+  });
+  route('POST', '/api/users/role', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    if (b.id === ctx.user.id) throw httpError(400, 'You cannot change your own role (another admin can)');
+    const u = auth.setRole(String(b.id), String(b.role));
+    note(ctx, 'user_role', `${u.username} -> ${u.role}`);
+    return { user: auth.publicUser(u) };
+  });
+  route('POST', '/api/users/signout', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    if (b.id === ctx.user.id) throw httpError(400, 'Use “Sign out” in the menu for your own account');
+    const u = auth.users.find((x) => x.id === b.id);
+    if (!u) throw httpError(404, 'Unknown user');
+    auth.revokeSessions(u.id); store.save();
+    note(ctx, 'user_signout', u.username);
     return { ok: true };
   });
   route('DELETE', '/api/users', 'admin', async (ctx) => {

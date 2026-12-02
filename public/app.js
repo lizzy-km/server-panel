@@ -833,6 +833,7 @@ function pagePackages() {
   const search = h('input', { class: 'grow', placeholder: 'Filter packages…', oninput: () => draw() });
   const sort = { key: 'sev', dir: 'asc', onSort(k) { sort.dir = sort.key === k && sort.dir === 'asc' ? 'desc' : 'asc'; sort.key = k; draw(); } };
   let data = null; let checkedAt = null;
+  const picked = new Set(); // package names ticked for "Update selected"
   const SEV = { Critical: 0, Important: 1, Moderate: 2, Low: 3 };
   // packages that only take full effect after a reboot or a service restart
   const RESTART = /^(kernel|glibc|systemd|dbus|openssl|linux-firmware|microcode|dracut)/;
@@ -841,21 +842,43 @@ function pagePackages() {
   const secBtn = h('button', { class: 'primary', disabled: true, cmd: 'dnf -y upgrade --security' }, 'Install security updates');
   const allBtn = h('button', { class: 'danger', disabled: true, cmd: 'dnf -y upgrade' }, 'Update everything');
 
+  // the upgrade runs as a live job: you watch dnf work, and it keeps going if you close this page
   async function run(body, label) {
     if (!(await confirmDialog(label + '?', 'This runs dnf on the server and can take several minutes. Services may restart.', 'Run', false))) return;
-    toast('Running dnf…');
     for (const b of [refresh, secBtn, allBtn]) b.disabled = true;
     try {
       const r = await api('/api/packages/upgrade', { method: 'POST', body });
-      modal('dnf finished', h('div', {}, h('div', { class: 'notice', style: { marginBottom: '10px' } }, h('span', { class: 'badge ok', style: { marginRight: '8px' } }, 'done'), 'dnf completed without errors. The list was refreshed; if a reboot is needed the banner at the top of the page says so.'), h('details', {}, h('summary', {}, 'Full dnf output'), h('pre', { class: 'out' }, r.output || '(no output)'))), { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] });
-    } catch (e) { fail(e); }
-    for (const b of [refresh, secBtn, allBtn]) b.disabled = false;
-    load(true);
+      picked.clear();
+      logModal(label, { url: `/api/jobs/log?id=${r.id}`, onDone: () => { for (const b of [refresh, secBtn, allBtn]) b.disabled = false; load(true); } });
+    } catch (e) { fail(e); for (const b of [refresh, secBtn, allBtn]) b.disabled = false; }
   }
   secBtn.onclick = () => run({ securityOnly: true }, 'Install security updates');
   allBtn.onclick = () => run({}, 'Update all packages');
   refresh.onclick = () => load(true);
 
+  /** Services that still run code from before the update: restart them to pick up the fixed version. */
+  function restartBox() {
+    const l = (data && data.restartServices) || [];
+    if (!l.length) return null;
+    return h('div', { class: 'alert', style: { marginBottom: '10px' } }, h('b', {}, `${l.length} service${l.length === 1 ? ' is' : 's are'} still running code from before an update`),
+      h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '4px 0 6px' } }, 'Restart them to use the updated version (or reboot the server). Restarting briefly interrupts what they serve.'),
+      h('div', { class: 'row', style: { gap: '6px' } }, l.map((u) => (isAdmin
+        ? h('button', { class: 'sm', cmd: `systemctl restart ${u}`, onclick: async () => { if (!(await confirmDialog(`Restart ${u}?`, 'Whatever it serves is interrupted for a moment.', 'Restart', false))) return; try { await api('/api/services/action', { method: 'POST', body: { unit: u, action: 'restart' } }); toast(`${u} restarted`); load(true); } catch (e) { fail(e); } } }, u.replace(/\.service$/, ''))
+        : h('span', { class: 'badge' }, u.replace(/\.service$/, ''))))));
+  }
+  function historyBox() {
+    if (!isAdmin) return null;
+    const body = h('div', { class: 'muted' }, 'Loading…'); let loaded = false;
+    const d = h('details', { class: 'sec', style: { marginTop: '14px' } }, h('summary', {}, 'Recent update history'), h('div', { class: 'sec-body' }, body));
+    d.addEventListener('toggle', async () => {
+      if (!d.open || loaded) return; loaded = true;
+      try {
+        const r = await api('/api/packages/history');
+        body.replaceChildren(r.entries.length ? dataTable({ columns: [{ key: 'id', label: '#', num: true, phone: 'hide' }, { key: 'when', label: 'When', phone: 'title' }, { key: 'actions', label: 'What' }, { key: 'altered', label: 'Packages', num: true }, { key: 'command', label: 'Command', phone: 'hide', render: (x) => h('span', { class: 'mono' }, x.command || '–') }], rows: r.entries, empty: '' }) : h('div', { class: 'muted' }, r.available ? 'dnf has no history yet.' : 'dnf is not available.'));
+      } catch (e) { body.textContent = e.message; }
+    });
+    return d;
+  }
   function draw() {
     if (!data) return;
     banner.replaceChildren();
@@ -867,8 +890,9 @@ function pagePackages() {
     if (n) {
       strip.className = 'strip';
       const hi = data.updates.filter((u) => u.security === 'Critical' || u.security === 'Important').length;
+      const selBtn = h('button', { class: 'primary', cmd: `dnf -y upgrade ${[...picked].slice(0, 6).join(' ')}${picked.size > 6 ? ' …' : ''}`, onclick: () => run({ packages: [...picked] }, `Update ${picked.size} package${picked.size === 1 ? '' : 's'}`) }, `Update selected (${picked.size})`);
       strip.replaceChildren(h('span', { class: 'label' }, `${n} update${n === 1 ? '' : 's'} available`), h('span', { class: 'muted' }, data.securityCount ? `${data.securityCount} security${hi ? ` · ${hi} critical or important` : ''}` : 'no security fixes'), h('span', { class: 'grow' }),
-        isAdmin ? secBtn : null, isAdmin ? allBtn : null);
+        isAdmin && picked.size ? selBtn : null, isAdmin ? secBtn : null, isAdmin ? allBtn : null);
     } else strip.className = 'strip hidden';
     const all = data.updates.map((u) => ({ ...u, sev: u.security ? (SEV[u.security] ?? 4) : 9 }));
     const shown = onlySec ? all.filter((u) => u.security) : all;
@@ -876,10 +900,18 @@ function pagePackages() {
     seg.replaceChildren(...[[false, 'All', n], [true, 'Security', data.securityCount]].map(([val, label, count]) =>
       h('button', { class: onlySec === val ? 'active' : '', 'aria-pressed': String(onlySec === val), onclick: () => { onlySec = val; draw(); } }, label, h('span', { class: 'cnt' }, count))));
     seg.style.display = n ? '' : 'none';
-    box.replaceChildren(dataTable({
+    const visible = shown.filter((u) => !search.value || u.name.toLowerCase().includes(search.value.toLowerCase())).map((u) => u.name);
+    const allOn = visible.length > 0 && visible.every((x) => picked.has(x));
+    box.replaceChildren(restartBox(), dataTable({
       columns: [
+        ...(isAdmin ? [{ key: 'pick', label: h('input', { type: 'checkbox', checked: allOn, 'aria-label': 'Select all shown', onchange: (e) => { for (const x of visible) { if (e.target.checked) picked.add(x); else picked.delete(x); } draw(); } }), sortable: false, render: (u) => h('input', { type: 'checkbox', checked: picked.has(u.name), 'aria-label': `Select ${u.name}`, onchange: (e) => { if (e.target.checked) picked.add(u.name); else picked.delete(u.name); draw(); } }) }] : []),
         { key: 'name', label: 'Package', phone: 'title', render: (u) => h('span', {}, u.name, RESTART.test(u.name) ? h('span', { class: 'badge warn', style: { marginLeft: '8px' }, title: 'Takes full effect after a reboot or restart of services that use it' }, 'needs restart') : null) },
-        { key: 'sev', label: 'Security', render: (u) => (u.security ? h('span', { class: 'badge ' + (['Critical', 'Important'].includes(u.security) ? 'bad' : 'warn'), title: u.advisory }, u.security) : h('span', { class: 'muted' }, '–')) },
+        { key: 'sev', label: 'Security', render: (u) => {
+          if (!u.security) return h('span', { class: 'muted' }, '–');
+          const badge = h('span', { class: 'badge ' + (['Critical', 'Important'].includes(u.security) ? 'bad' : 'warn'), title: u.advisory }, u.security);
+          const m = /^ALAS2023-(\d{4}-\d+)$/.exec(u.advisory || ''); // Amazon Linux 2023 advisory pages
+          return m ? h('a', { href: `https://alas.aws.amazon.com/AL2023/ALAS-${m[1]}.html`, target: '_blank', rel: 'noopener noreferrer', title: `Read the advisory ${u.advisory}`, style: { textDecoration: 'none' } }, badge) : badge;
+        } },
         { key: 'version', label: 'New version', render: (u) => h('span', {}, u.version, u.arch ? h('span', { class: 'muted' }, ` · ${u.arch}`) : null) },
         { key: 'repo', label: 'Repo', phone: 'hide' },
       ],
@@ -897,7 +929,8 @@ function pagePackages() {
   }
   load(false);
   return h('div', {}, pageHeader('System updates', `dnf updates on ${(currentServer() || {}).name || 'this server'}`, refresh),
-    banner, strip, h('div', { class: 'toolbar' }, seg, search, checked), box);
+    banner, strip, h('div', { class: 'toolbar' }, seg, search, checked), box, historyBox(),
+    h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '14px' } }, 'Want these installed by themselves? Turn on automatic security updates on the ', h('a', { href: '#/security' }, 'Security page'), '.'));
 }
 
 // ---------------------------------------------------------------- links to published container ports
@@ -2337,16 +2370,27 @@ function pageUsers() {
         { key: 'username', label: 'Username', phone: 'title', render: (u) => h('span', {}, h('b', {}, u.username), u.id === state.user.id ? h('span', { class: 'muted' }, ' (you)') : null) },
         { key: 'role', label: 'Role', render: (u) => h('span', { class: 'badge ' + (u.role === 'admin' ? 'warn' : ''), title: u.role === 'admin' ? 'Full control' : 'Read-only monitoring' }, u.role) },
         { key: 'totp', label: '2-step', render: (u) => (u.totp ? h('span', { class: 'badge ok' }, 'on') : h('span', { class: 'badge ' + (u.role === 'admin' ? 'bad' : ''), title: 'Sign-in needs only the password' }, 'off')) },
+        { key: 'lastLogin', label: 'Last sign-in', phone: 'hide', render: (u) => h('span', { title: u.lastLogin ? new Date(u.lastLogin).toLocaleString() : '' }, u.sessions ? h('span', { class: 'badge ok', title: `${u.sessions} open session${u.sessions === 1 ? '' : 's'}` }, 'signed in') : null, u.sessions && u.lastLogin ? ' ' : null, u.lastLogin ? auditAgo(Date.parse(u.lastLogin)) : h('span', { class: 'muted' }, 'never')) },
         { key: 'created', label: 'Created', phone: 'hide', render: (u) => fmt.date(Date.parse(u.created)) },
       ],
       rows: r.users, sort: undefined,
       rowActions: (u) => h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
         h('button', { class: 'sm', cmd: 'panel: changes this panel account only', onclick: async () => { const pw = await promptDialog(`New password for ${u.username}`, 'At least 10 characters', '', { type: 'password' }); if (pw) try { await api('/api/users/password', { method: 'POST', body: { id: u.id, password: pw } }); toast('Password updated'); } catch (e) { fail(e); } } }, 'Reset password'),
-        (u.totp || u.id !== state.user.id) ? actionMenu([
+        actionMenu([
+          { label: 'Activity…', cmd: 'panel: opens the Audit log filtered to this user', onclick: () => { try { sessionStorage.setItem('audit.user', u.username); } catch { /* ignore */ } location.hash = '#/audit'; } },
+          u.id === state.user.id ? null : { label: 'Change role…', cmd: 'panel: switch this account between viewer and admin', onclick: () => roleDialog(u) },
+          u.id !== state.user.id && u.sessions ? { label: 'Sign out everywhere…', cmd: 'panel: ends every open session of this account', onclick: async () => { if (await confirmDialog('Sign out everywhere?', `${u.username} is signed out of every browser and has to sign in again.`, 'Sign out', false)) try { await api('/api/users/signout', { method: 'POST', body: { id: u.id } }); toast(`${u.username} signed out`); load(); } catch (e) { fail(e); } } } : null,
           u.totp ? { label: 'Reset 2-step…', cmd: 'panel: removes this account\'s second sign-in step', onclick: async () => { if (await confirmDialog('Turn off two-step verification?', `${u.username} will sign in with the password only until they set it up again, and is signed out everywhere.`, 'Turn off')) try { await api('/api/users/2fa/reset', { method: 'POST', body: { id: u.id } }); toast('Two-step verification reset'); load(); } catch (e) { fail(e); } } } : null,
           u.id === state.user.id ? null : { label: 'Delete user…', cls: 'danger', cmd: 'panel: deletes this panel account', onclick: async () => { if (await confirmDialog('Delete user?', `${u.username} can no longer sign in. Their past actions stay in the audit log.`, 'Delete')) try { await api('/api/users?id=' + encodeURIComponent(u.id), { method: 'DELETE' }); load(); } catch (e) { fail(e); } } },
-        ], 'User options') : null),
+        ], 'User options')),
     }));
+  }
+  function roleDialog(u) {
+    const sel = h('select', {}, h('option', { value: 'viewer', selected: u.role === 'viewer' }, 'Viewer: read-only monitoring'), h('option', { value: 'admin', selected: u.role === 'admin' }, 'Admin: full control, can run commands'));
+    const note = h('div', { class: 'muted', style: { fontSize: '12px' } });
+    const sync = () => { note.textContent = sel.value === 'admin' ? 'An admin can deploy, edit files, open a shell and change settings on every server.' : 'A viewer can see dashboards, processes, logs and lists but change nothing. Open sessions keep working with the new role at once.'; };
+    sel.onchange = sync; sync();
+    modal(`Role of ${u.username}`, h('div', { style: { display: 'grid', gap: '10px' } }, h('div', { class: 'field', style: { margin: 0 } }, h('label', {}, 'Role'), sel), note), { actions: [{ label: 'Cancel', onclick: (c) => c() }, { label: 'Change role', cls: 'primary', onclick: async (c) => { if (sel.value === u.role) return c(); try { await api('/api/users/role', { method: 'POST', body: { id: u.id, role: sel.value } }); c(); toast(`${u.username} is now ${sel.value}`); load(); } catch (e) { fail(e); } } }] });
   }
   function add() {
     const un = h('input', { autocomplete: 'off', placeholder: 'e.g. maria' }), pw = h('input', { type: 'password', autocomplete: 'new-password' });
@@ -2387,6 +2431,7 @@ function pageAudit() {
   const csvBtn = h('button', { cmd: 'panel: downloads the entries shown as a CSV file', onclick: () => csv() }, 'Download CSV');
   const GROUPS = [['all', 'All'], ['signin', 'Sign-ins & users'], ['files', 'Files'], ['containers', 'Containers'], ['databases', 'Databases'], ['server', 'Server & apps']];
   let rows = [], group = 'all', shown = [], full = false;
+  let wantUser = ''; try { wantUser = sessionStorage.getItem('audit.user') || ''; sessionStorage.removeItem('audit.user'); } catch { /* ignore */ }
   function fillSelect(sel, label, values) {
     const cur = sel.value; sel.replaceChildren(h('option', { value: '' }, label), ...values.map((v) => h('option', { value: v }, v))); sel.value = values.includes(cur) ? cur : '';
   }
@@ -2401,6 +2446,7 @@ function pageAudit() {
     const failed = rows.filter((r) => r.action === 'login_failed' && Date.parse(r.ts) > day);
     if (failed.length) { strip.className = 'strip'; strip.replaceChildren(h('span', { class: 'badge bad' }, `${failed.length} failed sign-in${failed.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `in the last 24 hours from ${new Set(failed.map((r) => r.ip)).size} address(es). `), h('button', { class: 'sm', onclick: () => { group = 'signin'; search.value = 'login_failed'; draw(); } }, 'Show them')); } else strip.className = 'strip hidden';
     fillSelect(who, 'All users', [...new Set(rows.map((r) => r.user).filter(Boolean))].sort());
+    if (wantUser) { if ([...who.options].some((o) => o.value === wantUser)) who.value = wantUser; wantUser = ''; }
     fillSelect(where, 'All servers', [...new Set(rows.map((r) => r.server).filter(Boolean))].sort());
     const base = rows.filter((r) => (!who.value || r.user === who.value) && (!where.value || r.server === where.value));
     seg.replaceChildren(...GROUPS.map(([k, label]) => h('button', { class: group === k ? 'active' : '', 'aria-pressed': String(group === k), onclick: () => { group = k; draw(); } }, label, h('span', { class: 'cnt' }, String(k === 'all' ? base.length : base.filter((r) => auditGroup(r.action) === k).length)))));
