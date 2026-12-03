@@ -96,3 +96,10 @@ test('a settings file naming an unknown framework (typo, old id) is restored wit
   st.app.store.data.apps = []; fs.writeFileSync(file, JSON.stringify({ ...m, framework: 'static' }));
   assert.equal((await st.call('POST', '/api/apps/sync', {})).json.restored[0].frameworkFixed, 'static → static-spa');
 });
+
+test('a disk device or system folder is refused as the apps folder, with a hint', { skip, timeout: 30000 }, async () => {
+  const dev = await st.call('POST', '/api/apps', { name: 'chill', repoUrl: 'file://' + repo.dir, branch: 'main', port: await freePort(), baseDir: '/dev/nvme0n1p1/apps' });
+  assert.equal(dev.status, 400); assert.match(dev.json.error, /disk device.*mounted/s);
+  const sys = await st.call('POST', '/api/apps', { name: 'chill', repoUrl: 'file://' + repo.dir, branch: 'main', port: await freePort(), baseDir: '/etc/apps' });
+  assert.equal(sys.status, 400); assert.match(sys.json.error, /cannot live under \/etc/);
+});
