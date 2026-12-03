@@ -2493,37 +2493,60 @@ function pageServers() {
     testAllBtn.disabled = true; testAllBtn.textContent = 'Testing…';
     for (const x of current) { try { await testOne(x); } catch { /* shown on the card */ } }
     testAllBtn.disabled = false; testAllBtn.textContent = 'Test all';
-    load().then(render);
+    load();
   };
+  let view = 'all';
+  const search = h('input', { class: 'grow', placeholder: 'Filter servers…', 'aria-label': 'Filter servers', oninput: () => draw() });
+  const copyText = async (t, what) => { try { await navigator.clipboard.writeText(t); toast(`${what} copied`); } catch { toast(t); } };
+  const goTo = (x, hash) => { selectServer(x.id); location.hash = hash; };
   async function load() {
     await loadServers();
     const rows = state.servers.filter((x) => x.kind === 'ssh'); current = rows;
     testAllBtn.style.display = rows.length > 1 ? '' : 'none';
+    draw();
+  }
+  function draw() {
+    const rows = current;
+    const local = state.servers.find((x) => x.kind === 'local');
     if (!rows.length) {
       strip.className = 'strip hidden';
-      box.replaceChildren(h('div', { class: 'card empty' }, h('p', {}, 'No servers yet.'), h('p', { class: 'muted' }, 'Add a server with its address, the SSH user and a private key. The user needs sudo for installs and service control.'), h('button', { class: 'primary', onclick: addServerDialog }, 'Add your first server')));
+      box.replaceChildren(local ? h('div', { class: 'items', style: { marginBottom: '12px' } }, localCard(local)) : null, h('div', { class: 'card empty' }, h('p', {}, 'No remote servers yet.'), h('p', { class: 'muted' }, 'Add a server with its address, the SSH user and a private key. The user needs sudo for installs and service control.'), h('button', { class: 'primary', onclick: addServerDialog }, 'Add your first server')));
       return;
     }
     const up = rows.filter((x) => x.status === 'connected').length, bad = rows.filter((x) => x.status === 'error').length;
-    strip.className = 'strip';
+    strip.className = 'strip' + (bad ? ' warn' : '');
     strip.replaceChildren(h('span', { class: 'label' }, `${rows.length} server${rows.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `${up} connected${bad ? ` · ${bad} with errors` : ''}`));
-    box.replaceChildren(h('div', { class: 'items' }, rows.map((x) => {
-      const test = h('button', { class: 'sm', cmd: `ssh ${x.username}@${x.host} -p ${x.port} true   # opens an SSH connection and measures the delay` }, 'Test');
-      test.onclick = act(test, async () => { try { const r = await testOne(x); toast(`${x.name}: OK in ${r.latencyMs} ms`, !r.sudo); } catch (e) { fail(e); } load().then(render); });
-      const lt = lastTest[x.id];
-      return itemCard({
-        title: x.name, badge: statusBadge(x), sub: h('span', { class: 'mono' }, `${x.username}@${x.host}:${x.port}`),
-        meta: [['SSH key', h('span', { title: x.keyComment || '' }, `${x.keyType} · ${x.keyFingerprint.slice(0, 22)}…`)], ['Host key', h('span', { class: 'mono', title: x.hostKey }, x.hostKey.slice(0, 22) + '…')], ['sudo', x.useSudo ? 'yes' : 'no'], ...(x.lastError && x.status === 'error' && !lt ? [['Last error', h('span', { class: 'badge bad', style: { whiteSpace: 'normal' } }, x.lastError)]] : []), ...(lt ? [['Last test', h('span', { title: lt.at.toLocaleString() }, h('span', { class: 'badge ' + (lt.ok ? 'ok' : 'bad'), style: { marginRight: '6px' } }, lt.ok ? '✓' : '✗'), lt.text)]] : [])],
-        actions: [
-          h('button', { class: 'sm primary', onclick: () => { selectServer(x.id); location.hash = '#/dashboard'; } }, 'Open'), test,
-          h('button', { class: 'sm', cmd: 'panel: edit the saved connection details', onclick: () => editServerDialog(x) }, 'Edit'),
-          actionMenu([{ label: 'Remove server…', cls: 'danger', cmd: 'panel: forgets this server and its stored key. Nothing is changed on the server itself.', onclick: async () => {
+    const views = [['all', 'All', rows.length], ['error', 'Errors', bad], ['connected', 'Connected', up]].filter(([v, , n]) => v === 'all' || n > 0);
+    if (!views.some(([v]) => v === view)) view = 'all';
+    const needle = search.value.trim().toLowerCase();
+    const shown = rows.filter((x) => (view === 'all' || x.status === view) && (!needle || `${x.name} ${x.host} ${x.username}`.toLowerCase().includes(needle)));
+    const hadFocus = document.activeElement === search;
+    box.replaceChildren(rows.length > 1 ? h('div', { class: 'toolbar' }, rows.length > 6 ? search : null, views.length > 1 ? h('div', { class: 'pills', role: 'group', 'aria-label': 'Show servers' }, views.map(([v, l, n]) => h('button', { class: 'pill' + (view === v ? ' active' : ''), 'aria-pressed': String(view === v), onclick: () => { view = v; draw(); } }, l, h('span', { class: 'cnt' }, n)))) : null) : null,
+      h('div', { class: 'items' }, local && view === 'all' && !needle ? localCard(local) : null, shown.length ? shown.map(serverCard) : h('div', { class: 'empty' }, 'No server matches')));
+    if (hadFocus) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
+  }
+  const localCard = (x) => itemCard({ title: x.name, badge: statusBadge(x), sub: h('span', { class: 'muted' }, 'The machine this panel runs on'), meta: [], actions: [h('button', { class: 'sm primary', onclick: () => goTo(x, '#/dashboard') }, 'Open')] });
+  const serverCard = (x) => {
+    const test = h('button', { class: 'sm', cmd: `ssh ${x.username}@${x.host} -p ${x.port} true   # opens an SSH connection and measures the delay` }, 'Test');
+    test.onclick = act(test, async () => { try { const r = await testOne(x); toast(`${x.name}: OK in ${r.latencyMs} ms`, !r.sudo); } catch (e) { fail(e); } load(); });
+    const lt = lastTest[x.id];
+    return itemCard({
+      title: x.name, badge: statusBadge(x), sub: h('span', { class: 'mono' }, `${x.username}@${x.host}:${x.port}`),
+      meta: [['SSH key', h('span', { title: x.keyComment || '' }, `${x.keyType} · ${x.keyFingerprint.slice(0, 22)}…`)], ['Host key', h('span', { class: 'mono', title: x.hostKey }, x.hostKey.slice(0, 22) + '…')], ['sudo', x.useSudo ? 'yes' : h('span', { class: 'badge warn' }, 'no: installs and service control will fail')], ...(x.lastError && x.status === 'error' && !lt ? [['Last error', h('span', { class: 'badge bad', style: { whiteSpace: 'normal' } }, x.lastError)]] : []), ...(lt ? [['Last test', h('span', { title: lt.at.toLocaleString() }, h('span', { class: 'badge ' + (lt.ok ? 'ok' : 'bad'), style: { marginRight: '6px' } }, lt.ok ? '✓' : '✗'), lt.text, h('span', { class: 'muted' }, ` · ${auditAgo(lt.at.getTime())}`))]] : [])],
+      actions: [
+        h('button', { class: 'sm primary', onclick: () => goTo(x, '#/dashboard') }, 'Open'), test,
+        h('button', { class: 'sm', cmd: 'panel: edit the saved connection details', onclick: () => editServerDialog(x) }, 'Edit'),
+        actionMenu([
+          { label: 'Open terminal', cmd: 'panel: opens this server’s terminal page', onclick: () => goTo(x, '#/terminal') },
+          { label: 'Open files', cmd: 'panel: opens this server’s file manager', onclick: () => goTo(x, '#/files') },
+          { label: 'Copy SSH command', cmd: `ssh -p ${x.port} ${x.username}@${x.host}`, onclick: () => copyText(`ssh -p ${x.port} ${x.username}@${x.host}`, 'SSH command') },
+          { label: 'Copy host key', cmd: 'panel: copies the host key the panel pinned for this server, to compare it with what ssh-keyscan shows', onclick: () => copyText(x.hostKey, 'Host key') },
+          { label: 'Remove server…', cls: 'danger', cmd: 'panel: forgets this server and its stored key. Nothing is changed on the server itself.', onclick: async () => {
             if (await confirmDialog('Remove server?', `${x.name} will be removed from the panel and its stored SSH key deleted. The server itself is not touched.`, 'Remove')) try { await api('/api/servers?id=' + encodeURIComponent(x.id), { method: 'DELETE' }); await loadServers(); render(); } catch (e) { fail(e); }
           } }]),
-        ],
-      });
-    })));
-  }
+      ],
+    });
+  };
   load().catch(fail);
   const vaultNote = state.features.vault === 'env' ? 'SSH keys are encrypted with PANEL_SECRET.' : 'SSH keys are encrypted with a key stored in the panel’s data directory. Set PANEL_SECRET to keep that key off disk.';
   return h('div', {}, pageHeader('Servers', 'Machines this panel manages over SSH', testAllBtn, h('button', { class: 'primary', onclick: addServerDialog }, 'Add server')), strip, box,

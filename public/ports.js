@@ -64,4 +64,20 @@ function mergeSockets(list) {
   return [...map.values()];
 }
 
-if (typeof module !== 'undefined') module.exports = { parsePublishedPorts, portUrl, socketScope, mergeSockets, WELL_KNOWN, SENSITIVE_PORTS };
+// ---- firewalld services -> ports, and which listening sockets can the outside world actually reach?
+const FW_SERVICES = { ssh: [[22, 'tcp']], http: [[80, 'tcp']], https: [[443, 'tcp']], ftp: [[21, 'tcp']], smtp: [[25, 'tcp']], 'smtp-submission': [[587, 'tcp']], smtps: [[465, 'tcp']], imap: [[143, 'tcp']], imaps: [[993, 'tcp']], pop3: [[110, 'tcp']], dns: [[53, 'tcp'], [53, 'udp']], ntp: [[123, 'udp']], mysql: [[3306, 'tcp']], postgresql: [[5432, 'tcp']], redis: [[6379, 'tcp']], mongodb: [[27017, 'tcp']], cockpit: [[9090, 'tcp']], 'dhcpv6-client': [[546, 'udp']] };
+/** fw = { running, services: ['ssh','http'], ports: ['8080/tcp'] } -> does firewalld let this port in? Unknown service names are ignored (they may open ports we cannot tell). */
+function firewallAllows(fw, port, proto) {
+  if (!fw || !fw.running) return true;
+  const p = String(proto || 'tcp').replace(/\d+$/, '');
+  if ((fw.ports || []).some((x) => { const m = /^(\d+)(?:-(\d+))?\/(tcp|udp)$/.exec(x); return m && m[3] === p && port >= Number(m[1]) && port <= Number(m[2] || m[1]); })) return true;
+  return (fw.services || []).some((n) => (FW_SERVICES[n] || []).some(([sp, pr]) => sp === port && pr === p));
+}
+/** The sockets that listen on a public address, each marked 'open' (reachable), 'blocked' (the firewall stops it) or 'unfiltered' (no firewall running); riskiest first. */
+function exposure(sockets, fw) {
+  const rows = mergeSockets(sockets).filter((x) => x.scope === 'public').map((x) => ({ ...x, reach: !fw || !fw.running ? 'unfiltered' : firewallAllows(fw, x.port, x.proto) ? 'open' : 'blocked' }));
+  const rank = (x) => (x.reach === 'blocked' ? 2 : 0) + (x.sensitive ? 0 : 1);
+  return rows.sort((a, b) => rank(a) - rank(b) || a.port - b.port);
+}
+
+if (typeof module !== 'undefined') module.exports = { parsePublishedPorts, portUrl, socketScope, mergeSockets, WELL_KNOWN, SENSITIVE_PORTS, FW_SERVICES, firewallAllows, exposure };
