@@ -12,9 +12,13 @@ const path = require('path');
  * can read the whole data directory.
  */
 class Vault {
-  constructor(dataDir, secret) {
+  constructor(dataDir, secret, { memory = false } = {}) {
     this.held = new Map();
-    if (secret) {
+    if (memory) {
+      // stateless panel: the key lives in memory and travels with the browser's encrypted state, never to disk
+      this.key = crypto.randomBytes(32);
+      this.source = 'browser';
+    } else if (secret) {
       this.key = crypto.scryptSync(String(secret), 'server-panel-vault-v1', 32);
       this.source = 'env';
     } else {
@@ -30,6 +34,13 @@ class Vault {
       }
       this.source = 'file';
     }
+  }
+
+  exportKey() { return this.key.toString('hex'); }
+  setKey(hex) {
+    const k = Buffer.from(String(hex || ''), 'hex');
+    if (k.length !== 32) throw Object.assign(new Error('Invalid state key'), { status: 400 });
+    this.key = k;
   }
 
   // ---- browser-held secrets ----

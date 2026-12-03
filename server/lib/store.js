@@ -15,6 +15,7 @@ class JsonStore {
     for (const [k, v] of Object.entries(defaults)) if (!(k in this.data)) this.data[k] = structuredClone(v);
   }
   save() {
+    this.rev = (this.rev || 0) + 1;
     const tmp = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, this.file);
@@ -40,4 +41,17 @@ class AuditLog {
   }
 }
 
-module.exports = { JsonStore, AuditLog };
+/** In-memory twin of JsonStore for stateless mode: nothing is ever written to disk. `rev` counts saves so the browser can tell when to re-sync. */
+class MemoryStore {
+  constructor(defaults) { this.defaults = defaults; this.data = structuredClone(defaults); this.rev = 0; }
+  save() { this.rev += 1; }
+}
+
+/** In-memory audit trail (last `max` entries) for stateless mode. */
+class MemoryAudit {
+  constructor(max = 1000) { this.max = max; this.entries = []; }
+  write(entry) { this.entries.push({ ts: new Date().toISOString(), ...entry }); if (this.entries.length > this.max) this.entries.splice(0, this.entries.length - this.max); }
+  tail(limit = 200) { return this.entries.slice(-limit).reverse(); }
+}
+
+module.exports = { JsonStore, AuditLog, MemoryStore, MemoryAudit };

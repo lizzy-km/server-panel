@@ -24,10 +24,10 @@ async function bvDeriveKey(passphrase, salt, iter) {
 
 /** Encrypt the vault content ({ servers: [], secrets: {} }) with an already derived key. Fresh IV every time. */
 async function bvSeal(data, key, salt, iter) {
-  const payload = Array.isArray(data) ? { servers: data, secrets: {} } : { servers: data.servers || [], secrets: data.secrets || {} };
+  const payload = Array.isArray(data) ? { servers: data, secrets: {}, state: null } : { servers: data.servers || [], secrets: data.secrets || {}, state: data.state || null };
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(payload)));
-  return { v: 1, kdf: 'PBKDF2-SHA256', iter, salt: bvB64.enc(salt), iv: bvB64.enc(iv), ct: bvB64.enc(ct), count: payload.servers.length, scount: Object.keys(payload.secrets).length };
+  return { v: 1, kdf: 'PBKDF2-SHA256', iter, salt: bvB64.enc(salt), iv: bvB64.enc(iv), ct: bvB64.enc(ct), count: payload.servers.length, scount: Object.keys(payload.secrets).length, st: payload.state ? 1 : 0 };
 }
 
 /** Decrypt a blob. Returns { servers, key, salt } or throws Error('Wrong passphrase'). */
@@ -40,7 +40,7 @@ async function bvOpen(blob, passphrase) {
   const data = JSON.parse(new TextDecoder().decode(plain));
   // the first version stored just the array of servers
   const servers = Array.isArray(data) ? data : data.servers || [];
-  return { servers, secrets: Array.isArray(data) ? {} : data.secrets || {}, key, salt };
+  return { servers, secrets: Array.isArray(data) ? {} : data.secrets || {}, state: Array.isArray(data) ? null : data.state || null, key, salt };
 }
 
 // ---- storage (every access guarded: localStorage can be blocked, full or cleared) ----
@@ -50,13 +50,14 @@ function bvStorageOk() { if (typeof crypto === 'undefined' || !crypto.subtle || 
 
 // ---- session state ----
 const BrowserVault = {
-  _servers: null, _secrets: null, _key: null, _salt: null, _iter: BV_ITER,
+  _servers: null, _secrets: null, _state: null, _key: null, _salt: null, _iter: BV_ITER,
   storageOk: bvStorageOk,
   exists() { return !!bvRead(); },
   count() { const b = bvRead(); return b ? Number(b.count) || 0 : 0; },
   secretCount() { const b = bvRead(); return b ? Number(b.scount) || 0 : 0; },
   /** Is there anything stored at all (servers or secrets)? */
   hasData() { return this.count() > 0 || this.secretCount() > 0; },
+  hasState() { const b = bvRead(); return !!(b && b.st); },
   unlocked() { return !!this._key; },
   list() { return this._servers ? this._servers.map((s) => ({ ...s })) : []; },
   get(id) { return (this._servers || []).find((s) => s.id === id) || null; },
@@ -66,17 +67,24 @@ const BrowserVault = {
     if (!bvStorageOk()) throw new Error('Keeping servers in the browser needs local storage and a secure page (HTTPS or localhost)');
     const salt = crypto.getRandomValues(new Uint8Array(16));
     this._key = await bvDeriveKey(passphrase, salt, BV_ITER);
-    this._salt = salt; this._iter = BV_ITER; this._servers = []; this._secrets = {};
+    this._salt = salt; this._iter = BV_ITER; this._servers = []; this._secrets = {}; this._state = null;
     await this._save();
   },
   async unlock(passphrase) {
     const blob = bvRead();
     if (!blob) throw new Error('Nothing is stored in this browser');
     const r = await bvOpen(blob, passphrase);
-    this._servers = r.servers; this._secrets = r.secrets; this._key = r.key; this._salt = r.salt; this._iter = Number(blob.iter) || BV_ITER;
+    this._servers = r.servers; this._secrets = r.secrets; this._state = r.state; this._key = r.key; this._salt = r.salt; this._iter = Number(blob.iter) || BV_ITER;
     return this.list();
   },
-  lock() { this._servers = null; this._secrets = null; this._key = null; this._salt = null; },
+  lock() { this._servers = null; this._secrets = null; this._state = null; this._key = null; this._salt = null; },
+  /** Stateless mode: the panel's whole configuration { data, key, rev } as one encrypted blob. */
+  getState() { return this._state ? structuredClone(this._state) : null; },
+  async setState(st) {
+    if (!this._key) throw new Error('Vault is locked');
+    this._state = st;
+    await this._save();
+  },
   secrets() { return { ...(this._secrets || {}) }; },
   async putSecret(id, value) {
     if (!this._key) throw new Error('Vault is locked');
@@ -111,7 +119,7 @@ const BrowserVault = {
   },
   forget() { this.lock(); try { localStorage.removeItem(BV_KEY); } catch { /* nothing to do */ } },
   async _save() {
-    const blob = await bvSeal({ servers: this._servers, secrets: this._secrets }, this._key, this._salt, this._iter);
+    const blob = await bvSeal({ servers: this._servers, secrets: this._secrets, state: this._state }, this._key, this._salt, this._iter);
     if (!bvWrite(blob)) throw new Error('Could not save to this browser (storage full or blocked)');
   },
 };
