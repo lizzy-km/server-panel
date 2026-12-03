@@ -34,6 +34,7 @@ function loadConfig(env = process.env) {
     secret: env.PANEL_SECRET || '',
     secureCookies: bool(env.PANEL_SECURE_COOKIES, false),
     sessionHours: Number(env.PANEL_SESSION_HOURS || 12),
+    privateIdleMinutes: Number(env.PANEL_PRIVATE_SERVER_IDLE_MINUTES || 240),
     sampleIntervalMs: Number(env.PANEL_SAMPLE_MS || 3000),
     historyLength: Number(env.PANEL_HISTORY || 200),
     maxUploadBytes: Number(env.PANEL_MAX_UPLOAD_MB || 200) * 1024 * 1024,

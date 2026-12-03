@@ -417,10 +417,10 @@ function render() {
     h('div', { class: 'nav' },
       h('a', { href: '#', onclick: (e) => { e.preventDefault(); accountDialog(); } }, icon('user'), `${state.user.username} (${state.user.role})`),
       h('a', { href: '#', onclick: (e) => { e.preventDefault(); toggleTheme(); } }, icon('theme'), 'Toggle theme'),
-      h('a', { href: '#', onclick: async (e) => { e.preventDefault(); try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ } state.user = null; render(); } }, icon('signout'), 'Sign out')));
+      h('a', { href: '#', onclick: async (e) => { e.preventDefault(); try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ } BrowserVault.lock(); state.user = null; render(); } }, icon('signout'), 'Sign out')));
   app.append(h('div', { class: 'shell' }, side, h('main', { class: 'main' },
     h('button', { class: 'menu-btn', 'aria-label': 'Menu', onclick: () => side.classList.toggle('open'), style: { marginBottom: '12px' } }, '☰ Menu'), content)));
-  content.append(h('div', { id: 'conn-banner', class: 'alert crit hidden', role: 'alert' }));
+  content.append(h('div', { id: 'conn-banner', class: 'alert crit hidden', role: 'alert' }), item.id === 'servers' ? null : vaultBanner());
   const needsServer = !['servers', 'users', 'audit'].includes(item.id);
   try {
     if (needsServer && !state.server) content.append(noServerState());
@@ -2382,6 +2382,101 @@ function hostKeyConfirm(fp, onChange) {
     h('label', { class: 'row' }, ok, 'I have verified this fingerprint'));
 }
 
+// ---------------------------------------------------------------- browser-only servers
+/** Servers kept only in this browser (encrypted with a passphrase). The panel holds them in memory while they are unlocked. */
+const vaultPending = () => BrowserVault.exists() && BrowserVault.count() > state.servers.filter((x) => x.private).length;
+
+function passphraseDialog({ create, title }) {
+  return new Promise((resolve) => {
+    let done = false;
+    const pw = h('input', { type: 'password', autocomplete: create ? 'new-password' : 'current-password', placeholder: create ? 'At least 8 characters' : 'Your vault passphrase' });
+    const pw2 = create ? h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'Type it again' }) : null;
+    const err = h('div', { class: 'alert crit hidden', role: 'alert' });
+    const go = h('button', { class: 'primary' }, create ? 'Create vault' : 'Unlock');
+    const finish = (v, close) => { done = true; close(); resolve(v); };
+    const field = (l, el) => h('div', { class: 'field' }, h('label', {}, l), el);
+    const close = modal(title, h('div', {}, err,
+      h('p', { class: 'muted' }, create
+        ? 'Servers kept only in this browser are saved here, encrypted with this passphrase. The panel never stores them and only holds them in memory while you are signed in. Other browsers and devices will not see them, and clearing this browser’s site data deletes them. If you forget the passphrase they cannot be recovered; you would add them again.'
+        : 'Enter the passphrase for the servers kept in this browser. It is used here to decrypt them and is never sent to the panel or stored.'),
+      field(create ? 'Choose a passphrase' : 'Passphrase', pw), pw2 ? field('Confirm passphrase', pw2) : null,
+      h('div', { class: 'actions' }, h('button', { onclick: () => finish(false, close) }, 'Cancel'), go)));
+    const submit = act(go, async () => {
+      err.classList.add('hidden');
+      try {
+        if (create) { if (pw.value !== pw2.value) throw new Error('The two passphrases are different'); await BrowserVault.create(pw.value); }
+        else await BrowserVault.unlock(pw.value);
+        finish(true, close);
+      } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+    });
+    go.onclick = submit;
+    for (const el of [pw, pw2]) if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    const obs = new MutationObserver(() => { if (!document.querySelector('.modal-bg') && !done) { done = true; resolve(false); obs.disconnect(); } });
+    obs.observe(document.body, { childList: true });
+  });
+}
+
+/** Re-register every vault server the panel does not hold (after a restart, sign-in or lock). Returns the failures. */
+async function restorePrivateServers() {
+  const have = new Set(state.servers.filter((x) => x.private).map((x) => x.id));
+  const failed = [];
+  for (const v of BrowserVault.list()) {
+    if (have.has(v.id)) continue;
+    try { await api('/api/servers/private', { method: 'POST', body: v }); } catch (e) { failed.push(`${v.name}: ${e.message}`); }
+  }
+  await loadServers();
+  return failed;
+}
+
+/** Make the vault usable: create it on first use, unlock it otherwise, and hand the servers to the panel. */
+async function ensureVault() {
+  if (BrowserVault.unlocked()) return true;
+  if (!BrowserVault.storageOk()) { toast('Keeping servers in the browser needs local storage and a secure page (HTTPS or localhost).', true); return false; }
+  const ok = await passphraseDialog(BrowserVault.exists() ? { create: false, title: 'Unlock browser servers' } : { create: true, title: 'Keep servers in this browser' });
+  if (!ok) return false;
+  const failed = await restorePrivateServers();
+  if (failed.length) toast(`Could not reconnect: ${failed.join(' · ')}`, true);
+  return true;
+}
+
+async function unlockBrowserServers() {
+  if (!await ensureVault()) return;
+  toast(`${BrowserVault.list().length} browser-only server${BrowserVault.list().length === 1 ? '' : 's'} unlocked`);
+  render();
+}
+async function lockBrowserServers() {
+  try { await api('/api/servers/private/lock', { method: 'POST' }); } catch { /* the panel drops them on sign-out anyway */ }
+  BrowserVault.lock();
+  await loadServers();
+  toast('Browser-only servers locked');
+  render();
+}
+function forgetBrowserServers() {
+  return confirmDialog('Forget all browser-only servers?', 'This deletes the encrypted servers and SSH keys saved in this browser. The panel is told to drop them too. The servers themselves are not touched.', 'Forget all').then(async (yes) => {
+    if (!yes) return;
+    try { await api('/api/servers/private/lock', { method: 'POST' }); } catch { /* ignore */ }
+    BrowserVault.forget(); await loadServers(); toast('Browser-only servers forgotten'); render();
+  });
+}
+function changeVaultPassphrase() {
+  const cur = h('input', { type: 'password', autocomplete: 'current-password' }), n1 = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'At least 8 characters' }), n2 = h('input', { type: 'password', autocomplete: 'new-password' });
+  const err = h('div', { class: 'alert crit hidden', role: 'alert' });
+  const go = h('button', { class: 'primary' }, 'Change passphrase');
+  const field = (l, el) => h('div', { class: 'field' }, h('label', {}, l), el);
+  const close = modal('Change vault passphrase', h('div', {}, err, field('Current passphrase', cur), field('New passphrase', n1), field('Confirm new passphrase', n2), h('div', { class: 'actions' }, h('button', { onclick: () => close() }, 'Cancel'), go)));
+  go.onclick = act(go, async () => {
+    err.classList.add('hidden');
+    try { if (n1.value !== n2.value) throw new Error('The two new passphrases are different'); await BrowserVault.changePassphrase(cur.value, n1.value); close(); toast('Passphrase changed'); } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+  });
+}
+/** Banner shown when servers kept in this browser exist but are not unlocked yet. */
+function vaultBanner() {
+  if (!state.user || state.user.role !== 'admin' || !vaultPending() || BrowserVault.unlocked()) return null;
+  return h('div', { class: 'alert', role: 'status', style: { display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' } },
+    h('span', { class: 'grow' }, `${BrowserVault.count()} server${BrowserVault.count() === 1 ? ' is' : 's are'} kept in this browser and locked.`),
+    h('button', { class: 'sm primary', onclick: unlockBrowserServers }, 'Unlock'));
+}
+
 function addServerDialog() {
   const f = {
     name: h('input', { placeholder: 'e.g. production-web' }),
@@ -2391,18 +2486,26 @@ function addServerDialog() {
     fileRoot: h('input', { value: '/' }),
   };
   const key = keyField();
+  const where = h('select', { 'aria-label': 'Where to keep it' },
+    h('option', { value: 'browser' }, 'Only in this browser (encrypted with a passphrase)'),
+    h('option', { value: 'panel' }, 'On the panel (shared with everyone who signs in)'));
+  const whereHint = h('div', { class: 'muted', style: { fontSize: '12px' } });
+  const syncWhere = () => { whereHint.textContent = where.value === 'browser' ? 'The details and key are saved in this browser, encrypted. The panel only keeps them in memory while unlocked. Other browsers and devices will not see this server.' : 'The details and key are stored on the panel (encrypted with its vault key), so every browser and every admin sees the server.'; };
+  where.onchange = syncWhere; syncWhere();
+  try { if (!BrowserVault.storageOk()) { where.value = 'panel'; where.querySelector('option[value=browser]').disabled = true; syncWhere(); whereHint.textContent = 'Keeping a server in the browser needs local storage and a secure page (HTTPS or localhost). This page cannot do that, so the server is saved on the panel.'; } } catch { /* ignore */ }
   const field = (label, el, hint) => h('div', { class: 'field' }, h('label', {}, label), el, hint ? h('div', { class: 'muted', style: { fontSize: '12px' } }, hint) : null);
   const body = h('div', {});
   const err = h('div', { class: 'alert crit hidden', role: 'alert' });
   let fingerprint = null; let confirmed = false;
 
   const next = h('button', { class: 'primary', cmd: 'ssh-keyscan -p <port> <host>   # shows the host key fingerprint so you can confirm it' }, 'Next: verify host key');
-  const add = h('button', { class: 'primary', disabled: true, cmd: 'ssh <user>@<host> true   # connects once with your key, then saves the server (the key is stored encrypted)' }, 'Connect & add server');
+  const add = h('button', { class: 'primary', disabled: true, cmd: 'ssh <user>@<host> true   # connects once with your key, then saves the server (the key is stored encrypted, in this browser or on the panel)' }, 'Connect & add server');
   const back = h('button', { class: 'hidden' }, 'Back');
   const cancel = h('button', {}, 'Cancel');
   const showErr = (m) => { err.textContent = m; err.classList.toggle('hidden', !m); };
 
   const step1 = h('div', {},
+    h('div', { class: 'field' }, h('label', {}, 'Where to keep it'), where, whereHint),
     h('div', { class: 'grid', style: { gridTemplateColumns: '2fr 1fr', gap: '12px' } }, field('Server name', f.name), field('SSH port', f.port)),
     field('Address', f.host, 'Public DNS name or IP. The panel must be able to reach this on the SSH port (check the security group).'),
     field('Username', f.username, 'Amazon Linux: ec2-user'),
@@ -2430,10 +2533,17 @@ function addServerDialog() {
     showErr('');
     if (!confirmed) return;
     try {
-      const r = await api('/api/servers', { method: 'POST', body: {
+      const body = {
         name: f.name.value.trim(), host: f.host.value.trim(), port: Number(f.port.value), username: f.username.value.trim(),
         fileRoot: f.fileRoot.value.trim(), hostKey: fingerprint, ...key.get(),
-      } });
+      };
+      let r;
+      if (where.value === 'browser') {
+        if (!await ensureVault()) return showErr('Create or unlock the browser vault to keep this server in this browser.');
+        body.id = 'b-' + crypto.randomUUID();
+        r = await api('/api/servers/private', { method: 'POST', body });
+        try { await BrowserVault.put({ ...body, useSudo: true }); } catch (e) { await api('/api/servers/private?id=' + encodeURIComponent(body.id), { method: 'DELETE' }).catch(() => {}); throw e; }
+      } else r = await api('/api/servers', { method: 'POST', body });
       close();
       await loadServers();
       state.server = r.server.id; try { localStorage.setItem('panel-server', r.server.id); } catch { /* ignore */ }
@@ -2445,6 +2555,7 @@ function addServerDialog() {
 }
 
 function editServerDialog(sv) {
+  if (sv.private && !BrowserVault.unlocked()) { ensureVault().then((ok) => { if (ok) editServerDialog(state.servers.find((x) => x.id === sv.id) || sv); }); return; }
   const f = {
     name: h('input', { value: sv.name }), host: h('input', { value: sv.host }), port: h('input', { type: 'number', value: sv.port }),
     username: h('input', { value: sv.username }), fileRoot: h('input', { value: sv.fileRoot }),
@@ -2475,7 +2586,17 @@ function editServerDialog(sv) {
     const body = { id: sv.id, name: f.name.value.trim(), host: f.host.value.trim(), port: Number(f.port.value), username: f.username.value.trim(), fileRoot: f.fileRoot.value.trim(), useSudo: f.useSudo.checked };
     if (newFp && newFp !== sv.hostKey) { if (!newFpOk) { err.textContent = 'Confirm the new host key fingerprint first.'; err.classList.remove('hidden'); return; } body.hostKey = newFp; }
     const k = key.get(); if (k.privateKey.trim()) Object.assign(body, k);
-    try { await api('/api/servers', { method: 'PUT', body }); close(); toast('Server updated'); await loadServers(); render(); } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+    try {
+      if (sv.private) {
+        const saved = BrowserVault.get(sv.id);
+        if (!saved) throw new Error('This server is not in the vault of this browser, so it cannot be edited here.');
+        const next = { ...saved, ...body, hostKey: body.hostKey || saved.hostKey };
+        if (!body.privateKey) { next.privateKey = saved.privateKey; next.passphrase = saved.passphrase; }
+        await api('/api/servers/private', { method: 'POST', body: next });
+        await BrowserVault.put(next);
+      } else await api('/api/servers', { method: 'PUT', body });
+      close(); toast('Server updated'); await loadServers(); render();
+    } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
   });
 }
 
@@ -2485,6 +2606,7 @@ function pageServers() {
   const lastTest = serverTestResults;
   const testAllBtn = h('button', { cmd: 'ssh <user>@<host> true   # for every server, one after another' }, 'Test all');
   let current = [];
+  const vaultBtns = h('span', { style: { display: 'contents' } });
   async function testOne(x) {
     try { const r = await api('/api/servers/test', { method: 'POST', body: { id: x.id } }); lastTest[x.id] = { ok: !!r.sudo, text: `OK in ${r.latencyMs} ms · ${r.os || 'Linux'} · user ${r.user} · sudo ${r.sudo ? 'available' : 'NOT available'}`, at: new Date() }; return r; }
     catch (e) { lastTest[x.id] = { ok: false, text: e.message, at: new Date() }; throw e; }
@@ -2508,9 +2630,11 @@ function pageServers() {
   function draw() {
     const rows = current;
     const local = state.servers.find((x) => x.kind === 'local');
+    const locked = vaultPending() ? h('div', { class: 'items', style: { marginBottom: '12px' } }, itemCard({ title: `${BrowserVault.count() - rows.filter((x) => x.private).length} server${BrowserVault.count() - rows.filter((x) => x.private).length === 1 ? '' : 's'} kept in this browser`, badge: h('span', { class: 'badge warn' }, 'locked'), sub: h('span', { class: 'muted' }, 'Encrypted in this browser. Unlock them with your passphrase to use them.'), meta: [], actions: [h('button', { class: 'sm primary', onclick: unlockBrowserServers }, 'Unlock'), h('button', { class: 'sm', onclick: forgetBrowserServers }, 'Forget…')] })) : null;
+    vaultBtns.replaceChildren(...(BrowserVault.unlocked() ? [h('button', { cmd: 'panel: drops the browser-only servers from the panel’s memory; they stay encrypted in this browser', onclick: lockBrowserServers }, 'Lock browser servers'), actionMenu([{ label: 'Change vault passphrase…', cmd: 'browser: re-encrypts the vault with a new passphrase', onclick: changeVaultPassphrase }, { label: 'Forget all browser servers…', cls: 'danger', cmd: 'browser: deletes the encrypted servers saved in this browser', onclick: forgetBrowserServers }], 'Vault options')] : []));
     if (!rows.length) {
       strip.className = 'strip hidden';
-      box.replaceChildren(local ? h('div', { class: 'items', style: { marginBottom: '12px' } }, localCard(local)) : null, h('div', { class: 'card empty' }, h('p', {}, 'No remote servers yet.'), h('p', { class: 'muted' }, 'Add a server with its address, the SSH user and a private key. The user needs sudo for installs and service control.'), h('button', { class: 'primary', onclick: addServerDialog }, 'Add your first server')));
+      box.replaceChildren(locked, local ? h('div', { class: 'items', style: { marginBottom: '12px' } }, localCard(local)) : null, h('div', { class: 'card empty' }, h('p', {}, 'No remote servers yet.'), h('p', { class: 'muted' }, 'Add a server with its address, the SSH user and a private key. The user needs sudo for installs and service control.'), h('button', { class: 'primary', onclick: addServerDialog }, 'Add your first server')));
       return;
     }
     const up = rows.filter((x) => x.status === 'connected').length, bad = rows.filter((x) => x.status === 'error').length;
@@ -2521,7 +2645,7 @@ function pageServers() {
     const needle = search.value.trim().toLowerCase();
     const shown = rows.filter((x) => (view === 'all' || x.status === view) && (!needle || `${x.name} ${x.host} ${x.username}`.toLowerCase().includes(needle)));
     const hadFocus = document.activeElement === search;
-    box.replaceChildren(rows.length > 1 ? h('div', { class: 'toolbar' }, rows.length > 6 ? search : null, views.length > 1 ? h('div', { class: 'pills', role: 'group', 'aria-label': 'Show servers' }, views.map(([v, l, n]) => h('button', { class: 'pill' + (view === v ? ' active' : ''), 'aria-pressed': String(view === v), onclick: () => { view = v; draw(); } }, l, h('span', { class: 'cnt' }, n)))) : null) : null,
+    box.replaceChildren(locked, rows.length > 1 ? h('div', { class: 'toolbar' }, rows.length > 6 ? search : null, views.length > 1 ? h('div', { class: 'pills', role: 'group', 'aria-label': 'Show servers' }, views.map(([v, l, n]) => h('button', { class: 'pill' + (view === v ? ' active' : ''), 'aria-pressed': String(view === v), onclick: () => { view = v; draw(); } }, l, h('span', { class: 'cnt' }, n)))) : null) : null,
       h('div', { class: 'items' }, local && view === 'all' && !needle ? localCard(local) : null, shown.length ? shown.map(serverCard) : h('div', { class: 'empty' }, 'No server matches')));
     if (hadFocus) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
   }
@@ -2531,7 +2655,7 @@ function pageServers() {
     test.onclick = act(test, async () => { try { const r = await testOne(x); toast(`${x.name}: OK in ${r.latencyMs} ms`, !r.sudo); } catch (e) { fail(e); } load(); });
     const lt = lastTest[x.id];
     return itemCard({
-      title: x.name, badge: statusBadge(x), sub: h('span', { class: 'mono' }, `${x.username}@${x.host}:${x.port}`),
+      title: x.name, badge: h('span', {}, statusBadge(x), x.private ? h('span', { class: 'badge', style: { marginLeft: '6px' }, title: 'Saved only in this browser, encrypted. Other browsers and devices do not see it.' }, 'this browser only') : null), sub: h('span', { class: 'mono' }, `${x.username}@${x.host}:${x.port}`),
       meta: [['SSH key', h('span', { title: x.keyComment || '' }, `${x.keyType} · ${x.keyFingerprint.slice(0, 22)}…`)], ['Host key', h('span', { class: 'mono', title: x.hostKey }, x.hostKey.slice(0, 22) + '…')], ['sudo', x.useSudo ? 'yes' : h('span', { class: 'badge warn' }, 'no: installs and service control will fail')], ...(x.lastError && x.status === 'error' && !lt ? [['Last error', h('span', { class: 'badge bad', style: { whiteSpace: 'normal' } }, x.lastError)]] : []), ...(lt ? [['Last test', h('span', { title: lt.at.toLocaleString() }, h('span', { class: 'badge ' + (lt.ok ? 'ok' : 'bad'), style: { marginRight: '6px' } }, lt.ok ? '✓' : '✗'), lt.text, h('span', { class: 'muted' }, ` · ${auditAgo(lt.at.getTime())}`))]] : [])],
       actions: [
         h('button', { class: 'sm primary', onclick: () => goTo(x, '#/dashboard') }, 'Open'), test,
@@ -2542,15 +2666,20 @@ function pageServers() {
           { label: 'Copy SSH command', cmd: `ssh -p ${x.port} ${x.username}@${x.host}`, onclick: () => copyText(`ssh -p ${x.port} ${x.username}@${x.host}`, 'SSH command') },
           { label: 'Copy host key', cmd: 'panel: copies the host key the panel pinned for this server, to compare it with what ssh-keyscan shows', onclick: () => copyText(x.hostKey, 'Host key') },
           { label: 'Remove server…', cls: 'danger', cmd: 'panel: forgets this server and its stored key. Nothing is changed on the server itself.', onclick: async () => {
-            if (await confirmDialog('Remove server?', `${x.name} will be removed from the panel and its stored SSH key deleted. The server itself is not touched.`, 'Remove')) try { await api('/api/servers?id=' + encodeURIComponent(x.id), { method: 'DELETE' }); await loadServers(); render(); } catch (e) { fail(e); }
+            if (x.private && !await ensureVault()) return;
+            if (await confirmDialog('Remove server?', x.private ? `${x.name} will be deleted from this browser’s vault and dropped from the panel. The server itself is not touched.` : `${x.name} will be removed from the panel and its stored SSH key deleted. The server itself is not touched.`, 'Remove')) try {
+              await api(x.private ? '/api/servers/private?id=' + encodeURIComponent(x.id) : '/api/servers?id=' + encodeURIComponent(x.id), { method: 'DELETE' });
+              if (x.private) await BrowserVault.remove(x.id);
+              await loadServers(); render();
+            } catch (e) { fail(e); }
           } }]),
       ],
     });
   };
   load().catch(fail);
   const vaultNote = state.features.vault === 'env' ? 'SSH keys are encrypted with PANEL_SECRET.' : 'SSH keys are encrypted with a key stored in the panel’s data directory. Set PANEL_SECRET to keep that key off disk.';
-  return h('div', {}, pageHeader('Servers', 'Machines this panel manages over SSH', testAllBtn, h('button', { class: 'primary', onclick: addServerDialog }, 'Add server')), strip, box,
-    h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '14px' } }, `${vaultNote} Private keys are never shown again after upload.`));
+  return h('div', {}, pageHeader('Servers', 'Machines this panel manages over SSH', vaultBtns, testAllBtn, h('button', { class: 'primary', onclick: addServerDialog }, 'Add server')), strip, box,
+    h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '14px' } }, `${vaultNote} Servers marked “this browser only” are not stored on the panel at all: they live encrypted in this browser and the panel holds them in memory while unlocked. Private keys are never shown again after upload.`));
 }
 
 // ---------------------------------------------------------------- users

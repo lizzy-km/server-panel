@@ -49,6 +49,12 @@ class ServerRegistry {
     this.vault = vault;
     this.config = config;
     this.entries = new Map();
+    // Browser-only ("private") servers: credentials arrive from the user's browser, live in memory only, never on disk.
+    this.privates = new Map();
+    this.sessionAlive = () => true; // wired by the app: is the owning login session still valid?
+    this.idleMs = Number(config.privateIdleMinutes || 240) * 60000;
+    this.sweeper = setInterval(() => this.sweep(), 60000);
+    if (this.sweeper.unref) this.sweeper.unref();
   }
 
   get records() { return this.store.data.servers; }
@@ -65,19 +71,30 @@ class ServerRegistry {
     };
   }
 
-  list() {
+  list(owner) {
     const list = this.records.map((r) => this.publicRecord(r));
+    if (owner) for (const p of this.privates.values()) if (p.owner === owner) list.push({ ...this.publicRecord(p.rec), private: true });
     if (this.config.enableLocal) list.unshift({ id: 'local', kind: 'local', name: 'This panel host', host: 'localhost', username: '', fileRoot: this.config.filesRoot, status: 'local' });
     return list;
   }
 
   // ---------- live entries ----------
 
-  entry(id) {
+  /** `owner` (hash of the caller's session token) is required to reach a private server on behalf of a request. */
+  entry(id, owner) {
     if (!id) throw httpError(400, 'No server selected');
+    if (String(id).startsWith('b-')) {
+      const p = this.privates.get(id);
+      if (!p || (owner !== undefined && p.owner !== owner)) throw httpError(404, 'This server is kept in your browser and is locked. Unlock it with your passphrase first.');
+      p.lastUsed = Date.now();
+    }
     if (this.entries.has(id)) return this.entries.get(id);
     let host; let fileRoot;
-    if (id === 'local') {
+    if (id.startsWith('b-')) {
+      const p = this.privates.get(id);
+      host = this.buildHost(p.rec, { key: p.key });
+      fileRoot = p.rec.fileRoot;
+    } else if (id === 'local') {
       if (!this.config.enableLocal) throw httpError(404, 'Managing the panel host itself is disabled (set PANEL_ENABLE_LOCAL=true)');
       host = new LocalHost(); fileRoot = this.config.filesRoot;
     } else {
@@ -121,7 +138,55 @@ class ServerRegistry {
     if (e) { e.sampler.stop(); e.host.close(); this.entries.delete(id); }
   }
 
-  closeAll() { for (const id of [...this.entries.keys()]) this.drop(id); }
+  // ---------- private (browser-only) servers ----------
+
+  /** Register or replace a private server for one login session. Nothing is persisted. */
+  async registerPrivate(owner, input) {
+    const v = clean(input);
+    if (!FP_RE.test(String(input.hostKey || ''))) throw httpError(400, 'Confirm the server host key fingerprint first');
+    const mine = [...this.privates.values()].filter((p) => p.owner === owner);
+    const existing = input.id ? this.privates.get(String(input.id)) : null;
+    if (existing && existing.owner !== owner) throw httpError(404, 'Unknown server');
+    if (!existing && mine.length >= 30) throw httpError(400, 'Too many browser-only servers for one session (max 30)');
+    const key = await loadKeyAsync(input.privateKey, input.passphrase);
+    const id = existing ? existing.id : (/^b-[0-9a-f-]{36}$/.test(String(input.id || '')) ? input.id : 'b-' + crypto.randomUUID());
+    if (!existing && this.privates.has(id)) throw httpError(409, 'That server id is already in use');
+    const rec = { id, ...v, hostKey: input.hostKey, useSudo: v.useSudo !== false, keyType: key.type, keyFingerprint: key.fingerprint, keyComment: key.comment, created: new Date().toISOString() };
+    const info = await this.verify(rec, key);
+    if (existing) this.drop(id);
+    this.privates.set(id, { id, owner, rec, key, lastUsed: Date.now() });
+    return { server: { ...this.publicRecord(rec), private: true }, info };
+  }
+
+  async testPrivate(input) {
+    const v = clean(input);
+    if (!FP_RE.test(String(input.hostKey || ''))) throw httpError(400, 'Confirm the server host key fingerprint first');
+    const key = await loadKeyAsync(input.privateKey, input.passphrase);
+    return this.verify({ id: 'b-test', ...v, hostKey: input.hostKey }, key);
+  }
+
+  removePrivate(owner, id) {
+    const p = this.privates.get(id);
+    if (!p || p.owner !== owner) throw httpError(404, 'Unknown server');
+    this.drop(id);
+    this.privates.delete(id);
+    return p.rec;
+  }
+
+  dropOwner(owner) {
+    for (const [id, p] of this.privates) if (p.owner === owner) { this.drop(id); this.privates.delete(id); }
+  }
+
+  /** Drop private servers whose login session ended or that have been idle too long. */
+  sweep() {
+    const now = Date.now();
+    for (const [id, p] of this.privates) {
+      if (!this.sessionAlive(p.owner) || now - p.lastUsed > this.idleMs) { this.drop(id); this.privates.delete(id); }
+    }
+  }
+
+  closeAll() {
+    clearInterval(this.sweeper); for (const id of [...this.entries.keys()]) this.drop(id); }
 
   // ---------- management ----------
 
@@ -194,7 +259,13 @@ class ServerRegistry {
     this.store.save();
   }
 
-  async test(id) {
+  async test(id, owner) {
+    if (String(id).startsWith('b-')) {
+      const p = this.privates.get(id);
+      if (!p || p.owner !== owner) throw httpError(404, 'This server is kept in your browser and is locked. Unlock it with your passphrase first.');
+      p.lastUsed = Date.now();
+      return this.verify(p.rec, p.key);
+    }
     const rec = this.records.find((r) => r.id === id);
     if (!rec) throw httpError(404, 'Unknown server');
     const key = loadKey(this.vault.decrypt(rec.keyEnc), rec.passEnc ? this.vault.decrypt(rec.passEnc) : undefined);
