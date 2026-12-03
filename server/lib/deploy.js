@@ -389,6 +389,13 @@ done; true`, '_', base, this.config.unitDir], { timeout: 30000, stdin: '' });
         let m = null; try { m = JSON.parse(mfText); } catch { /* none or damaged */ }
         const input = m && typeof m === 'object' ? { ...m, name: f.name, baseDir: f.baseDir }
           : { name: f.name, baseDir: f.baseDir, repoUrl: String(it.repoUrl || f.repoUrl || '').trim(), branch: String(it.branch || f.branch || 'main').trim(), framework: f.hasUnit ? 'node' : 'static', port: f.port || undefined, authType: /^(git@|ssh:)/.test(String(it.repoUrl || f.repoUrl || '')) ? 'key' : 'none' };
+        // a settings file written by hand or by an older version may name a framework this panel does not know: pick the closest one
+        let fixedFramework = null;
+        if (input.framework && !P.BY_ID[input.framework]) {
+          const raw = String(input.framework).toLowerCase();
+          fixedFramework = /html/.test(raw) ? 'static-html' : /^(st|spa|react|vite|cra|vue|svelte|angular)/.test(raw) ? 'static-spa' : (f.hasUnit ? 'node' : 'static-spa');
+          input.framework = fixedFramework;
+        }
         if (!input.repoUrl) throw httpError(400, 'This app was deployed by an older panel and left no settings file: enter its repository URL to restore it');
         const app = this.create(serverId, input, user, { restoring: true });
         const vars = {};
@@ -397,7 +404,7 @@ done; true`, '_', base, this.config.unitDir], { timeout: 30000, stdin: '' });
           if (mm) vars[mm[1]] = mm[2].replace(/\\(n|"|\\)/g, (_, c) => (c === 'n' ? '\n' : c));
         }
         for (const [k, v] of Object.entries(vars)) { try { this.setEnv(app.id, { [k]: v }); } catch { /* reserved or invalid: leave it on the server */ } }
-        restored.push({ name: app.name, needsSecret: app.authType !== 'none', fromManifest: !!m });
+        restored.push({ name: app.name, needsSecret: app.authType !== 'none', fromManifest: !!m, ...(fixedFramework ? { frameworkFixed: `${String(m && m.framework)} → ${fixedFramework}` } : {}) });
       } catch (e) { skipped.push({ name: f.name, reason: e.message }); }
     }
     return { restored, skipped };

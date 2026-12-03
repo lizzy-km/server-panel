@@ -473,6 +473,7 @@ function pageDeploy() {
     let s; try { s = await api('/api/apps/sync', { method: 'POST' }); } catch { return; }
     if (s.restored.length) {
       toast(`Restored ${s.restored.map((x) => x.name).join(', ')} from the server`);
+      for (const x of s.restored) if (x.frameworkFixed) toast(`${x.name}: the framework in its settings file was not recognised (${x.frameworkFixed}). Check it under Settings.`, true);
       const priv = s.restored.filter((x) => x.needsSecret).map((x) => x.name);
       if (priv.length) toast(`${priv.join(', ')}: enter the access token or deploy key in the app's settings before the next deploy.`, true);
       load();
@@ -491,6 +492,7 @@ function pageDeploy() {
       if (!items.length) return toast('Pick at least one app');
       const res = await api('/api/apps/restore', { method: 'POST', body: { items } });
       if (res.restored.length) toast(`Restored ${res.restored.map((x) => x.name).join(', ')}`);
+      for (const x of res.restored) if (x.frameworkFixed) toast(`${x.name}: framework ${x.frameworkFixed}. Check it under Settings.`, true);
       const priv = res.restored.filter((x) => x.needsSecret).map((x) => x.name);
       if (priv.length) toast(`${priv.join(', ')}: the access token or deploy key is not on the server. Open the app, then Settings, and enter it before the next deploy.`, true);
       for (const s of res.skipped) toast(`${s.name}: ${s.reason}`, true);
