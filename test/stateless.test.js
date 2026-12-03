@@ -93,3 +93,19 @@ test('one owner at a time; sign-out, clear and idle wipe the state', async () =>
   assert.equal(app.store.data.dnsAccounts === undefined || app.store.data.dnsAccounts.length === 0, true);
 
 });
+
+test('no login: every visitor gets a session, accounts are gone, the state still belongs to one browser', async () => {
+  const app = await boot({ adminUser: '', adminPassword: '', enableLocal: true });
+  const visit = async () => { const r = await call(app, '', 'GET', '/api/session'); return { cookie: r.setCookie.split(';')[0], json: r.json }; };
+  const a = await visit(); const b = await visit();
+  assert.equal(a.json.user.username, 'browser'); assert.equal(a.json.setupRequired, false);
+  assert.equal(a.json.features.loginless, true); assert.equal(a.json.features.local, false, 'the panel host itself is never offered');
+  assert.equal((await call(app, a.cookie, 'GET', '/api/users')).status, 404);
+  assert.equal((await call(app, '', 'POST', '/api/login', { username: 'browser', password: 'x' })).status, 404);
+  assert.equal((await call(app, a.cookie, 'POST', '/api/dns/accounts', { provider: 'cloudflare', token: TOKEN })).status, 409, 'nothing works until the vault state is handed over');
+  assert.equal((await call(app, a.cookie, 'POST', '/api/state', { data: null })).status, 200);
+  assert.equal((await call(app, a.cookie, 'POST', '/api/dns/accounts', { provider: 'cloudflare', token: TOKEN })).status, 200);
+  const busy = await call(app, b.cookie, 'POST', '/api/state', { data: null });
+  assert.equal(busy.status, 409);
+  assert.equal(fs.existsSync(app.dir), false);
+});

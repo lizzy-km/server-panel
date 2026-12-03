@@ -335,7 +335,7 @@ function gateScreen() {
     h('div', { class: 'brand' }, h('span', { class: 'logo' }, h('i')), 'Server Panel'), h('p', {}, msg),
     h('div', { class: 'actions', style: { justifyContent: 'center' } },
       h('button', { class: 'primary', onclick: async () => { await runGate(); if (!state.gate) await loadServers(); render(); } }, 'Unlock'),
-      h('button', { onclick: async () => { BrowserVault.lock(); try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ } state.user = null; state.gate = null; render(); } }, 'Sign out'))));
+      state.features && state.features.loginless ? null : h('button', { onclick: async () => { BrowserVault.lock(); try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ } state.user = null; state.gate = null; render(); } }, 'Sign out'))));
 }
 
 // ---------------------------------------------------------------- app state / router
@@ -484,7 +484,8 @@ function render() {
   if (state.gate) return app.append(gateScreen());
 
   const isAdmin = state.user.role === 'admin';
-  const items = NAV.filter((n) => isAdmin || !n.admin);
+  const loginless = !!(state.features && state.features.loginless);
+  const items = NAV.filter((n) => (isAdmin || !n.admin) && !(loginless && n.id === 'users'));
   const id = currentRoute().split('/')[0];
   const item = items.find((n) => n.id === id) || items[0];
   const content = h('div', {});
@@ -497,9 +498,10 @@ function render() {
     sideNav(items, item, () => side.classList.remove('open')),
     h('div', { class: 'spacer' }),
     h('div', { class: 'nav' },
-      h('a', { href: '#', onclick: (e) => { e.preventDefault(); accountDialog(); } }, icon('user'), `${state.user.username} (${state.user.role})`),
+      loginless ? null : h('a', { href: '#', onclick: (e) => { e.preventDefault(); accountDialog(); } }, icon('user'), `${state.user.username} (${state.user.role})`),
       isStateless() && state.user.role === 'admin' ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); lockPanel(); } }, icon('user'), 'Lock panel') : null,
       h('a', { href: '#', onclick: (e) => { e.preventDefault(); toggleTheme(); } }, icon('theme'), 'Toggle theme'),
+      loginless ? null :
       h('a', { href: '#', onclick: async (e) => { e.preventDefault(); BrowserVault.lock(); try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ } state.user = null; render(); } }, icon('signout'), 'Sign out')));
   app.append(h('div', { class: 'shell' }, side, h('main', { class: 'main' },
     h('button', { class: 'menu-btn', 'aria-label': 'Menu', onclick: () => side.classList.toggle('open'), style: { marginBottom: '12px' } }, '☰ Menu'), content)));
