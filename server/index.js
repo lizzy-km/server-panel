@@ -5,7 +5,8 @@ const path = require('path');
 const { loadConfig } = require('./config');
 const os = require('os');
 const { JsonStore, AuditLog, MemoryStore, MemoryAudit } = require('./lib/store');
-const { StateHolder } = require('./lib/state');
+const { AsyncLocalStorage } = require('async_hooks');
+const { snapshot: stateSnapshot } = require('./lib/state');
 const { Auth, httpError, safeEq, verifyPassword } = require('./lib/auth');
 const { Vault } = require('./lib/vault');
 const { ServerRegistry } = require('./lib/servers');
@@ -54,45 +55,78 @@ function createApp(overrides = {}) {
     config.workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-work-'));
     process.once('exit', () => { try { fs.rmSync(config.workDir, { recursive: true, force: true }); } catch { /* ignore */ } });
   } else config.workDir = config.dataDir;
-  const store = config.stateless ? new MemoryStore(defaults) : new JsonStore(path.join(config.dataDir, 'panel.json'), defaults);
-  const audit = config.stateless ? new MemoryAudit() : new AuditLog(path.join(config.dataDir, 'audit.log'));
-  const auth = new Auth(store, { sessionHours: config.sessionHours, setupToken: config.setupToken });
-  const vault = new Vault(config.dataDir, config.secret, { memory: config.stateless });
+  // Stateless mode is multi-tenant: every signed-in browser session that hands over its encrypted state gets a tenant of its own (own store,
+  // vault key, audit ring and managers). Login accounts and sessions are shared and are never part of any tenant. The handlers below keep
+  // using the plain names (store, servers, deploy, ...): those resolve to the tenant of the request being served.
+  const tenantDefaults = { ...defaults }; delete tenantDefaults.users; delete tenantDefaults.sessions;
+  const fileStore = config.stateless ? null : new JsonStore(path.join(config.dataDir, 'panel.json'), defaults);
+  const authStore = config.stateless ? new MemoryStore({ users: [], sessions: {} }) : fileStore;
+  const authVault = new Vault(config.dataDir, config.secret, { memory: config.stateless });
+  const auth = new Auth(authStore, { sessionHours: config.sessionHours, setupToken: config.setupToken });
   if (config.stateless && config.adminUser && config.adminPassword && auth.needsSetup()) auth.createUser(config.adminUser, config.adminPassword, 'admin');
-  // No login: with everything kept in the browser the passphrase is the only gate. Every visitor gets a session of one built-in admin,
-  // but the loaded state belongs to a single session (see state.js), and managing the panel's own host is switched off.
+  // No login: with everything kept in the browser the passphrase is the only gate. Every visitor gets a session of one built-in admin
+  // with a state of their own, and managing the panel's own host is switched off.
   config.loginless = config.stateless && !config.adminUser;
   let openUser = null;
   if (config.loginless) {
     config.enableLocal = false;
     openUser = auth.createUser('browser', require('crypto').randomBytes(24).toString('base64url') + 'aA1', 'admin');
   }
-  auth.vault = vault;
+  auth.vault = authVault;
   const sha = (t) => require('crypto').createHash('sha256').update(String(t)).digest('hex');
-  const servers = new ServerRegistry({ store, vault, config });
-  servers.sessionAlive = (h) => { const s = store.data.sessions[h]; return !!s && s.expires > Date.now(); };
-  const deploy = new DeployManager({ store, vault, servers, config });
-  const domains = new DomainManager({ store, servers, deploy, config });
-  const dnsm = new DnsManager({ store, vault, domains, config });
-  const laravel = new LaravelManager({ store, servers, config, runner: deploy.runner });
-  const databases = new DatabaseManager({ servers, config });
-  const compose = new ComposeManager({ config });
-  const registry = new RegistryManager({ store, vault });
-  const sshconfig = new SshConfigManager({ servers, config });
-  const mysqlp = new MysqlPanel({ store, vault, servers, config });
-  const stateAlive = (h) => { const s = store.data.sessions[h]; return !!s && s.expires > Date.now(); };
-  const state = new StateHolder({ store, vault, idleMs: config.privateIdleMinutes * 60000, reset: () => { try { mysqlp.closeAll(); } catch { /* ignore */ } servers.dropAll(); servers.privates.clear(); vault.held.clear(); } });
-  const stateSweep = config.stateless ? setInterval(() => state.sweep(stateAlive), 30000) : null;
+  const stateAlive = (h) => { const s = authStore.data.sessions[h]; return !!s && s.expires > Date.now(); };
+
+  function makeTenant() {
+    const t = { owner: null, lastUsed: Date.now() };
+    t.store = config.stateless ? new MemoryStore(tenantDefaults) : fileStore;
+    t.audit = config.stateless ? new MemoryAudit() : new AuditLog(path.join(config.dataDir, 'audit.log'));
+    t.vault = config.stateless ? new Vault(config.dataDir, config.secret, { memory: true }) : authVault;
+    const { store, vault } = t;
+    t.servers = new ServerRegistry({ store, vault, config });
+    t.servers.sessionAlive = stateAlive;
+    t.deploy = new DeployManager({ store, vault, servers: t.servers, config });
+    t.domains = new DomainManager({ store, servers: t.servers, deploy: t.deploy, config });
+    t.dnsm = new DnsManager({ store, vault, domains: t.domains, config });
+    t.laravel = new LaravelManager({ store, servers: t.servers, config, runner: t.deploy.runner });
+    t.databases = new DatabaseManager({ servers: t.servers, config });
+    t.compose = new ComposeManager({ config });
+    t.registry = new RegistryManager({ store, vault });
+    t.sshconfig = new SshConfigManager({ servers: t.servers, config });
+    t.mysqlp = new MysqlPanel({ store, vault, servers: t.servers, config });
+    t.security = new SecurityManager({ servers: t.servers, config, ssh: t.sshconfig });
+    t.backups = new BackupManager({ store, vault, servers: t.servers, config, databases: t.databases, deploy: t.deploy });
+    // an app's port changed and a deploy has made the new port live: repoint nginx sites that proxy to it
+    t.deploy.onPortChanged = async (app) => {
+      for (const site of t.domains.sites.filter((x) => x.serverId === app.serverId && x.upstream.type === 'app' && x.upstream.appId === app.id)) {
+        await t.domains.apply(site);
+        t.audit.write({ user: 'system', action: 'site_apply', detail: `${site.domain} repointed to port ${app.port}`, server: t.servers.entry(app.serverId).host.name });
+      }
+    };
+    t.dispose = () => { try { t.mysqlp.closeAll(); } catch { /* ignore */ } t.servers.closeAll(); };
+    return t;
+  }
+  const base = makeTenant(); // the one tenant when state lives on disk; in stateless mode the empty one every browser sees before it loads its state
+  const tenants = new Map(); // stateless: session hash -> tenant
+  const als = new AsyncLocalStorage();
+  const cur = () => als.getStore() || base;
+  const tenantProxy = (k) => new Proxy({}, {
+    get(_, p) { const o = cur()[k]; const v = o[p]; return typeof v === 'function' ? v.bind(o) : v; },
+    set(_, p, v) { cur()[k][p] = v; return true; },
+    has(_, p) { return p in cur()[k]; },
+  });
+  const [store, audit, vault, servers, deploy, domains, dnsm, laravel, databases, compose, registry, sshconfig, mysqlp, security, backups] = [
+    'store', 'audit', 'vault', 'servers', 'deploy', 'domains', 'dnsm', 'laravel', 'databases', 'compose', 'registry', 'sshconfig', 'mysqlp', 'security', 'backups',
+  ].map(tenantProxy);
+  const tenantOf = (token) => (config.stateless && token ? tenants.get(sha(token)) || null : null);
+  const hasState = (token) => !!tenantOf(token);
+  const dropTenant = (hash) => { const t = tenants.get(hash); if (t) { tenants.delete(hash); t.dispose(); } };
+  const MAX_TENANTS = 200;
+  const stateSweep = config.stateless ? setInterval(() => {
+    const idle = config.privateIdleMinutes * 60000;
+    for (const [h, t] of [...tenants]) if (!stateAlive(h) || Date.now() - t.lastUsed > idle) dropTenant(h);
+  }, 30000) : null;
   if (stateSweep && stateSweep.unref) stateSweep.unref();
-  const security = new SecurityManager({ servers, config, ssh: sshconfig });
-  const backups = new BackupManager({ store, vault, servers, config, databases, deploy });
-  // an app's port changed and a deploy has made the new port live: repoint nginx sites that proxy to it
-  deploy.onPortChanged = async (app) => {
-    for (const site of domains.sites.filter((x) => x.serverId === app.serverId && x.upstream.type === 'app' && x.upstream.appId === app.id)) {
-      await domains.apply(site);
-      audit.write({ user: 'system', action: 'site_apply', detail: `${site.domain} repointed to port ${app.port}`, server: servers.entry(app.serverId).host.name });
-    }
-  };
+  const closeEverything = () => { for (const h of [...tenants.keys()]) dropTenant(h); base.dispose(); };
   auth.ensureSetupToken();
 
   // ---- route table ----
@@ -125,7 +159,7 @@ function createApp(overrides = {}) {
   route('GET', '/api/session', 'public', async (ctx) => {
     if (config.loginless && !ctx.user) {
       auth.prune();
-      if (Object.keys(store.data.sessions).length > 500) throw httpError(429, 'Too many open sessions. Try again later.');
+      if (Object.keys(authStore.data.sessions).length > 500) throw httpError(429, 'Too many open sessions. Try again later.');
       ctx.setCookie = auth.createSession(openUser.id);
       ctx.user = openUser; ctx.token = ctx.setCookie;
     }
@@ -136,7 +170,7 @@ function createApp(overrides = {}) {
     setupHelp: auth.needsSetup() ? runtimeHow : undefined,
     user: ctx.user ? auth.publicUser(ctx.user) : null,
     features: { exec: config.enableExec, local: config.enableLocal, vault: vault.source, stateless: config.stateless, loginless: !!config.loginless },
-    state: config.stateless ? { loaded: state.loaded, mine: !!ctx.token && state.isOwner(sha(ctx.token)) } : undefined,
+    state: config.stateless ? { loaded: hasState(ctx.token), mine: hasState(ctx.token) } : undefined,
     version: appVersion,
   });
 
@@ -171,7 +205,7 @@ function createApp(overrides = {}) {
   });
 
   route('POST', '/api/logout', 'user', async (ctx) => {
-    if (config.stateless && ctx.token) state.release(sha(ctx.token));
+    if (config.stateless && ctx.token) dropTenant(sha(ctx.token));
     if (ctx.token) servers.dropOwner(require('crypto').createHash('sha256').update(String(ctx.token)).digest('hex'));
     auth.destroySession(ctx.token);
     ctx.clearCookie = true;
@@ -220,18 +254,27 @@ function createApp(overrides = {}) {
   // --- stateless mode: the browser keeps the encrypted configuration, the panel holds it in memory for one signed-in session ---
   route('GET', '/api/state', 'admin', async (ctx) => {
     if (!config.stateless) return { stateless: false };
-    const mine = state.isOwner(sha(ctx.token));
-    return { stateless: true, loaded: state.loaded, mine, rev: store.rev, ...(mine ? { data: state.snapshot(), key: vault.exportKey() } : {}) };
+    const t = tenantOf(ctx.token);
+    return { stateless: true, loaded: !!t, mine: !!t, rev: t ? t.store.rev : 0, ...(t ? { data: stateSnapshot(t.store), key: t.vault.exportKey() } : {}) };
   });
   route('POST', '/api/state', 'admin', async (ctx) => {
     if (!config.stateless) throw httpError(400, 'This panel is not running in stateless mode');
     const b = await readJson(ctx.req, 64 * 1024 * 1024);
-    state.claim(sha(ctx.token), b.data, b.key, stateAlive);
+    if (b.data !== null && b.data !== undefined && (typeof b.data !== 'object' || Array.isArray(b.data))) throw httpError(400, 'Invalid state');
+    const me = sha(ctx.token);
+    if (!tenants.has(me) && tenants.size >= MAX_TENANTS) throw httpError(429, 'Too many browsers are using this panel right now. Try again later.');
+    dropTenant(me); // loading again replaces whatever this browser had loaded
+    const t = makeTenant();
+    for (const [k, v] of Object.entries(b.data || {})) if (k in tenantDefaults) t.store.data[k] = v;
+    if (b.key) t.vault.setKey(b.key);
+    t.owner = me; t.store.rev += 1;
+    tenants.set(me, t);
+    als.enterWith(t); // the rest of this request (audit note, reply) belongs to the new tenant
     note(ctx, 'state_load', `${(b.data && b.data.servers ? b.data.servers.length : 0)} server(s) loaded from the browser`);
-    return { ok: true, rev: store.rev, key: vault.exportKey() };
+    return { ok: true, rev: t.store.rev, key: t.vault.exportKey() };
   });
   route('POST', '/api/state/clear', 'user', async (ctx) => {
-    if (config.stateless) state.release(sha(ctx.token));
+    if (config.stateless) dropTenant(sha(ctx.token));
     return { ok: true };
   });
 
@@ -1299,7 +1342,7 @@ function createApp(overrides = {}) {
     if (b.id === ctx.user.id) throw httpError(400, 'Use “Sign out” in the menu for your own account');
     const u = auth.users.find((x) => x.id === b.id);
     if (!u) throw httpError(404, 'Unknown user');
-    auth.revokeSessions(u.id); store.save();
+    auth.revokeSessions(u.id); authStore.save();
     note(ctx, 'user_signout', u.username);
     return { ok: true };
   });
@@ -1313,7 +1356,12 @@ function createApp(overrides = {}) {
   route('GET', '/api/audit', 'admin', async (ctx) => ({ entries: audit.tail(Math.min(1000, Number(q(ctx, 'limit', 200)) || 200)) }));
 
   // ---- request pipeline ----
-  async function handle(req, res) {
+  function handle(req, res) {
+    const t = tenantOf(parseCookies(req.headers.cookie)[COOKIE]);
+    if (t) t.lastUsed = Date.now();
+    return als.run(t || base, () => handleInner(req, res));
+  }
+  async function handleInner(req, res) {
     applyHeaders(res);
     const url = new URL(req.url, 'http://panel.local');
     const ip = req.socket.remoteAddress || 'unknown';
@@ -1331,8 +1379,10 @@ function createApp(overrides = {}) {
       if (req.method === 'POST' && url.pathname.startsWith('/api/hooks/')) {
         const [appId, token] = url.pathname.slice('/api/hooks/'.length).split('/');
         const raw = await readBody(req, 1024 * 1024);
-        const h = await deploy.webhook(appId, token, req.headers, raw, ip);
-        audit.write({ user: 'webhook', ip, action: 'webhook', detail: `${appId}: ${JSON.stringify(h.body).slice(0, 200)}` });
+        // the hook belongs to whichever browser's state holds that app
+        const owner = [base, ...tenants.values()].find((x) => x.store.data.apps.some((a) => a.id === appId));
+        const h = await als.run(owner || base, () => deploy.webhook(appId, token, req.headers, raw, ip));
+        (owner || base).audit.write({ user: 'webhook', ip, action: 'webhook', detail: `${appId}: ${JSON.stringify(h.body).slice(0, 200)}` });
         return sendJson(res, h.status, h.body);
       }
       const r = routes.find((x) => x.method === req.method && x.p === url.pathname);
@@ -1348,17 +1398,15 @@ function createApp(overrides = {}) {
       if (r.perm !== 'public' && !ctx.user) throw httpError(401, 'Authentication required');
       if (r.perm === 'admin' && ctx.user.role !== 'admin') throw httpError(403, 'Administrator access required');
       if (config.stateless && ctx.token) {
-        const me = sha(ctx.token);
-        state.touch(me);
         // every change needs the browser's state to be loaded first, or it would vanish on the next restart
-        if (req.method !== 'GET' && r.perm !== 'public' && !/^\/api\/(state|logout|servers\/private\/lock)/.test(url.pathname) && !state.isOwner(me)) throw Object.assign(httpError(409, 'Unlock your browser vault first (the panel keeps nothing on disk)'), { reason: 'state-not-loaded' });
+        if (req.method !== 'GET' && r.perm !== 'public' && !/^\/api\/(state|logout|servers\/private\/lock)/.test(url.pathname) && !hasState(ctx.token)) throw Object.assign(httpError(409, 'Unlock your browser vault first (the panel keeps nothing on disk)'), { reason: 'state-not-loaded' });
       }
       if (r.scoped) ctx.srv = servers.entry(url.searchParams.get('server'), ctx.token ? sha(ctx.token) : '');
 
       const result = await r.handler(ctx);
       if (res.headersSent) return undefined; // streamed (download)
 
-      if (config.stateless) { res.setHeader('X-Panel-Rev', String(store.rev)); if (ctx.token) res.setHeader('X-Panel-State', state.isOwner(sha(ctx.token)) ? 'mine' : state.loaded ? 'other' : 'none'); }
+      if (config.stateless) { res.setHeader('X-Panel-Rev', String((tenantOf(ctx.token) || base).store.rev)); if (ctx.token) res.setHeader('X-Panel-State', hasState(ctx.token) ? 'mine' : 'none'); }
       const flags = `HttpOnly; SameSite=Strict; Path=/${config.secureCookies ? '; Secure' : ''}`;
       if (ctx.setCookie) res.setHeader('Set-Cookie', `${COOKIE}=${ctx.setCookie}; Max-Age=${config.sessionHours * 3600}; ${flags}`);
       if (ctx.clearCookie) res.setHeader('Set-Cookie', `${COOKIE}=; Max-Age=0; ${flags}`);
@@ -1374,7 +1422,7 @@ function createApp(overrides = {}) {
 
   const server = http.createServer((req, res) => { handle(req, res); });
   server.requestTimeout = 0; // allow long uploads; body size is limited separately
-  return { server, config, auth, store, audit, servers, vault, deploy, domains, dnsm, laravel, databases, mysql: mysqlp, security, backups };
+  return { server, config, auth, store, audit, servers, vault, deploy, domains, dnsm, laravel, databases, mysql: mysqlp, security, backups, tenants, closeAll: closeEverything };
 }
 
 function main() {
@@ -1407,7 +1455,7 @@ or set PANEL_ALLOW_OPEN=true if the network already restricts who can reach it.`
       console.warn('WARNING: panel is network-exposed without HTTPS cookies. Put it behind a TLS reverse proxy and set PANEL_SECURE_COOKIES=true.');
     }
   });
-  const shutdown = () => { app.mysql.closeAll(); app.servers.closeAll(); app.server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 2000).unref(); };
+  const shutdown = () => { app.closeAll(); app.server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 2000).unref(); };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   return app;

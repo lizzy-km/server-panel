@@ -27,7 +27,7 @@ async function call(app, cookie, method, url, body) {
 const login = async (app, user = 'admin', pass = 'Correct-Horse-Battery-9') => (await call(app, '', 'POST', '/api/login', { username: user, password: pass })).setCookie.split(';')[0];
 
 before(async () => { ({ server: cf, port: cfPort } = await startFakeCloudflare(TOKEN, newState())); });
-after(() => { for (const a of apps) { a.servers.closeAll(); a.server.close(); } cf.close(); for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
+after(() => { for (const a of apps) { a.closeAll(); a.server.close(); } cf.close(); for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
 
 test('the admin comes from the environment and no data folder is ever created', async () => {
   const app = await boot();
@@ -75,23 +75,24 @@ test('state round trip: export from one panel, load into a fresh one (including 
   assert.equal(zones.length, 1); assert.equal(zones[0].error, undefined, 'token decrypts with the key the browser handed back');
 });
 
-test('one owner at a time; sign-out, clear and idle wipe the state', async () => {
+test('browsers are isolated from each other; sign-out, clear and idle wipe only their own state', async () => {
   const app = await boot();
   const one = await login(app); const two = await login(app);
-  await call(app, one, 'POST', '/api/state', { data: null });
-  await call(app, one, 'POST', '/api/dns/accounts', { provider: 'cloudflare', token: TOKEN });
-  const busy = await call(app, two, 'POST', '/api/state', { data: null });
-  assert.equal(busy.status, 409); assert.match(busy.json.error, /Another signed-in browser/);
-  assert.equal((await call(app, two, 'GET', '/api/state')).json.mine, false);
-  assert.equal('data' in (await call(app, two, 'GET', '/api/state')).json, false, 'others never get the state');
+  assert.equal((await call(app, one, 'POST', '/api/state', { data: null })).status, 200);
+  assert.equal((await call(app, two, 'POST', '/api/state', { data: null })).status, 200, 'a second browser is welcome at the same time');
+  await call(app, one, 'POST', '/api/dns/accounts', { provider: 'cloudflare', token: TOKEN, name: 'zebra' });
+  assert.equal((await call(app, one, 'GET', '/api/dns/accounts')).json.accounts.length, 1);
+  assert.equal((await call(app, two, 'GET', '/api/dns/accounts')).json.accounts.length, 0, 'the other browser sees nothing of it');
+  assert.doesNotMatch((await call(app, two, 'GET', '/api/state')).raw, /zebra/);
+  assert.equal((await call(app, two, 'GET', '/api/audit')).json.entries.some((e) => e.action === 'dns_account_add' || /zebra/.test(JSON.stringify(e))), false, 'nor of its audit trail');
+  assert.equal(app.tenants.size, 2);
 
   await call(app, one, 'POST', '/api/state/clear', {});
-  assert.equal(app.store.data.dnsAccounts === undefined || app.store.data.dnsAccounts.length === 0, true);
-  assert.equal((await call(app, two, 'POST', '/api/state', { data: null })).status, 200);
-  await call(app, two, 'POST', '/api/dns/accounts', { provider: 'cloudflare', token: TOKEN });
+  assert.equal(app.tenants.size, 1);
+  assert.equal((await call(app, one, 'GET', '/api/state')).json.mine, false);
+  assert.equal((await call(app, two, 'GET', '/api/state')).json.mine, true, 'clearing one browser leaves the other alone');
   await call(app, two, 'POST', '/api/logout', {});
-  assert.equal(app.store.data.dnsAccounts === undefined || app.store.data.dnsAccounts.length === 0, true);
-
+  assert.equal(app.tenants.size, 0);
 });
 
 test('no login: every visitor gets a session, accounts are gone, the state still belongs to one browser', async () => {
@@ -105,21 +106,20 @@ test('no login: every visitor gets a session, accounts are gone, the state still
   assert.equal((await call(app, a.cookie, 'POST', '/api/dns/accounts', { provider: 'cloudflare', token: TOKEN })).status, 409, 'nothing works until the vault state is handed over');
   assert.equal((await call(app, a.cookie, 'POST', '/api/state', { data: null })).status, 200);
   assert.equal((await call(app, a.cookie, 'POST', '/api/dns/accounts', { provider: 'cloudflare', token: TOKEN })).status, 200);
-  const busy = await call(app, b.cookie, 'POST', '/api/state', { data: null });
-  assert.equal(busy.status, 409);
+  assert.equal((await call(app, b.cookie, 'POST', '/api/state', { data: null })).status, 200, 'a second visitor has a state of their own');
+  assert.equal((await call(app, b.cookie, 'GET', '/api/dns/accounts')).json.accounts.length, 0);
   assert.equal(fs.existsSync(app.dir), false);
 });
 
-test('the same browser can take its state over with a new session; another one cannot', async () => {
+test('a browser coming back with a new session loads its state again; the old session loses it', async () => {
   const app = await boot();
   const one = await login(app); const two = await login(app);
   await call(app, one, 'POST', '/api/state', { data: null });
   await call(app, one, 'POST', '/api/dns/accounts', { provider: 'cloudflare', token: TOKEN, name: 'cf' });
   const exp = (await call(app, one, 'GET', '/api/state')).json;
-  assert.equal((await call(app, two, 'POST', '/api/state', { data: null })).status, 409);
-  assert.equal((await call(app, two, 'POST', '/api/state', { data: exp.data, key: 'ab'.repeat(32) })).status, 409, 'a wrong key does not unlock the takeover');
   const take = await call(app, two, 'POST', '/api/state', { data: exp.data, key: exp.key });
   assert.equal(take.status, 200, take.raw);
   assert.equal((await call(app, two, 'GET', '/api/state')).json.data.dnsAccounts.length, 1);
-  assert.equal((await call(app, one, 'GET', '/api/state')).json.mine, false, 'the old session no longer owns it');
+  assert.equal((await call(app, two, 'GET', '/api/state')).json.key, exp.key, 'the same key comes back');
+  assert.equal((await call(app, one, 'GET', '/api/state')).json.mine, true, 'the other tab keeps working too');
 });

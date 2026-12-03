@@ -104,13 +104,13 @@ Started from the command line, the panel runs **stateless** (set `PANEL_STATELES
 - After you sign in, the browser asks for the passphrase and hands the state to the panel, which holds it **in memory**. Every change is
   pulled back and re-encrypted in the browser within a moment. The panel's own encryption key for stored keys and tokens is made fresh
   in memory and travels inside that encrypted state, so it survives restarts without ever touching disk.
-- One signed-in browser owns the loaded state at a time. **Lock panel**, signing out, the session ending, or `PANEL_PRIVATE_SERVER_IDLE_MINUTES`
-  (default 240) of no use wipes it from the panel's memory; another browser then starts with its own (or an empty) state.
-  A second browser that signs in while the panel is loaded is told it is in use.
+- Many browsers and devices can use the panel at the same time: each one gets its own isolated state in memory (its own servers, apps,
+  DNS accounts, tokens, key and audit trail) and never sees another's. **Lock panel**, signing out, the session ending, or
+  `PANEL_PRIVATE_SERVER_IDLE_MINUTES` (default 240) of no use wipes just that browser's state from the panel's memory.
 - A panel restart (or an idle wipe) loses nothing: the browser hands the state back automatically.
 - **No login.** Because nothing sensitive is stored on the panel, there are no accounts: the browser passphrase is the only gate. The Users
   page and sign-in screen are gone, and the panel host itself (`PANEL_ENABLE_LOCAL`) cannot be managed. Anyone who can reach the port can open
-  the panel and use it with their *own* vault, but only one browser can hold the loaded state at a time. That still lets a stranger use the
+  the panel and use it with their *own* vault, with a separate state for each browser. That still lets a stranger use the
   panel as a relay to reach hosts from its network, so the panel refuses to listen on anything but `127.0.0.1` without a login: keep
   `PANEL_HOST=127.0.0.1` behind an authenticating HTTPS reverse proxy, or set `PANEL_ALLOW_OPEN=true` if the network already restricts access.
   If you do want a login (for example on a shared network), set `PANEL_ADMIN_USER` and `PANEL_ADMIN_PASSWORD` (at least 10 characters):
