@@ -109,3 +109,17 @@ test('no login: every visitor gets a session, accounts are gone, the state still
   assert.equal(busy.status, 409);
   assert.equal(fs.existsSync(app.dir), false);
 });
+
+test('the same browser can take its state over with a new session; another one cannot', async () => {
+  const app = await boot();
+  const one = await login(app); const two = await login(app);
+  await call(app, one, 'POST', '/api/state', { data: null });
+  await call(app, one, 'POST', '/api/dns/accounts', { provider: 'cloudflare', token: TOKEN, name: 'cf' });
+  const exp = (await call(app, one, 'GET', '/api/state')).json;
+  assert.equal((await call(app, two, 'POST', '/api/state', { data: null })).status, 409);
+  assert.equal((await call(app, two, 'POST', '/api/state', { data: exp.data, key: 'ab'.repeat(32) })).status, 409, 'a wrong key does not unlock the takeover');
+  const take = await call(app, two, 'POST', '/api/state', { data: exp.data, key: exp.key });
+  assert.equal(take.status, 200, take.raw);
+  assert.equal((await call(app, two, 'GET', '/api/state')).json.data.dnsAccounts.length, 1);
+  assert.equal((await call(app, one, 'GET', '/api/state')).json.mine, false, 'the old session no longer owns it');
+});
