@@ -1,7 +1,6 @@
 # Server Panel in Docker.
-#   cp .env.example .env   # set PANEL_SECRET (openssl rand -hex 32)
+#   cp .env.example .env   # optional: PANEL_ADMIN_USER / PANEL_ADMIN_PASSWORD to require a sign-in (default: none, the browser passphrase is the gate)
 #   docker compose up -d --build
-#   docker compose logs panel | grep "Setup token"
 # Optional automatic HTTPS:  docker compose --profile https up -d --build   (needs PANEL_DOMAIN in .env)
 name: server-panel
 
@@ -12,7 +11,10 @@ services:
     container_name: server-panel
     restart: unless-stopped
     environment:
-      PANEL_SECRET: ${PANEL_SECRET:?Set PANEL_SECRET in .env (openssl rand -hex 32)}
+      PANEL_SECRET: ${PANEL_SECRET:-}  # only used with PANEL_STATELESS=false
+      PANEL_STATELESS: ${PANEL_STATELESS:-true}
+      PANEL_ADMIN_USER: ${PANEL_ADMIN_USER:-}      # set both to require a sign-in
+      PANEL_ADMIN_PASSWORD: ${PANEL_ADMIN_PASSWORD:-}
       PANEL_SECURE_COOKIES: ${PANEL_SECURE_COOKIES:-false}
       PANEL_PUBLIC_URL: ${PANEL_PUBLIC_URL:-}
       PANEL_SESSION_HOURS: ${PANEL_SESSION_HOURS:-12}

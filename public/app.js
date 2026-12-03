@@ -95,7 +95,11 @@ async function api(path, { method = 'GET', body, raw, _retried } = {}) {
     await reclaimState();
     return api(path, { method, body, raw, _retried: true });
   }
-  if (res.status === 401 && state.user && !path.startsWith('/api/login')) { state.user = null; render(); }
+  if (res.status === 401 && state.user && !path.startsWith('/api/login')) {
+    // without logins a 401 only means the panel restarted or the session expired: open a new one instead of asking for credentials
+    if (state.features && state.features.loginless && !opts._retried) { await reopenSession(); return api(path, { method, body, raw, _retried: true }); }
+    state.user = null; render();
+  }
   if (res.status === 404 && data && data.error === 'No such API endpoint') throw new Error('This page is newer than the panel program running on your computer or server. Close the panel completely and start it again (Start Server Panel.bat), then reload this page with Ctrl+F5.');
   if (res.status === 404 && data && data.error === 'Not found' && /^\/api\/(sites\/(diagnose|fix-fpm-socket|inspect-folder)|security|backups|db\/|cheat)/.test(path)) throw new Error('The panel program is older than this page. Close the panel completely and start it again (Start Server Panel.bat), then reload this page with Ctrl+F5.');
   if (!res.ok) { const err = new Error((data && data.error) || `Request failed (${res.status})`); if (data && data.reason) err.reason = data.reason; throw err; }
@@ -309,7 +313,6 @@ async function runGate() {
   if (!isStateless() || !state.user || state.user.role !== 'admin') return;
   if (!BrowserVault.storageOk()) { state.gate = 'This panel keeps everything in your browser, which needs local storage and a secure page (HTTPS or localhost). Open the panel over HTTPS or on localhost.'; return; }
   let s; try { s = await rawState('GET'); } catch (e) { state.gate = e.message; return; }
-  if (s.loaded && !s.mine) { state.gate = 'Another signed-in browser is using this panel right now. Ask them to lock it or sign out, then try again.'; return; }
   if (!BrowserVault.unlocked()) {
     const ok = await passphraseDialog(BrowserVault.exists() ? { create: false, title: 'Unlock your panel' } : { create: true, title: 'Protect your panel' });
     if (!ok) { state.gate = 'locked'; return; }
@@ -323,6 +326,19 @@ async function runGate() {
       if (!st) await pullState();
     }
   } catch (e) { state.gate = e.message; }
+}
+let reopening = null;
+async function reopenSession() {
+  if (reopening) return reopening;
+  reopening = (async () => {
+    try {
+      const res = await fetch('/api/session', { credentials: 'same-origin' });
+      const s = await res.json();
+      state.user = s.user; state.features = s.features || state.features;
+      await runGate(); await loadServers(); render();
+    } catch { /* the next request will try again */ } finally { reopening = null; }
+  })();
+  return reopening;
 }
 async function lockPanel() {
   BrowserVault.lock(); // first, so the next response is not taken for a wipe

@@ -4,6 +4,7 @@ FROM node:22-alpine
 
 ENV NODE_ENV=production \
     PANEL_HOST=0.0.0.0 \
+    PANEL_ALLOW_OPEN=true \
     PANEL_PORT=8080 \
     PANEL_DATA_DIR=/data
 
@@ -13,7 +14,8 @@ COPY --chown=node:node node_modules ./node_modules
 COPY --chown=node:node server ./server
 COPY --chown=node:node public ./public
 
-# data (users, servers, encrypted SSH keys, audit log) lives in a volume owned by the unprivileged user
+# Stateless by default: nothing is written to /data. The volume only matters with PANEL_STATELESS=false (users, servers, keys, audit log).
+# PANEL_ALLOW_OPEN: inside the container the panel listens on all interfaces; docker-compose publishes it on 127.0.0.1 only by default.
 RUN mkdir -p /data && chown node:node /data
 VOLUME ["/data"]
 

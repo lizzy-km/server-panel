@@ -35,8 +35,11 @@ class StateHolder {
   }
 
   claim(owner, data, key, alive) {
-    if (this.owner && this.owner !== owner && alive(this.owner)) throw httpError(409, 'Another signed-in browser is using this panel. Ask them to lock or sign out first.');
+    // the same browser coming back with a new session (cookie lost or expired) proves it holds this very state by presenting its key
+    const sameState = !!key && this.owner && key === this.vault.exportKey();
+    if (this.owner && this.owner !== owner && alive(this.owner) && !sameState) throw httpError(409, 'Another signed-in browser is using this panel. Ask them to lock or sign out first.');
     if (data !== null && data !== undefined && (typeof data !== 'object' || Array.isArray(data))) throw httpError(400, 'Invalid state');
+    if (sameState && this.owner !== owner) { this.owner = owner; this.lastUsed = Date.now(); this.store.rev += 1; return; } // keep what is loaded, just hand it over
     this.clear();
     for (const [k, v] of Object.entries(data || {})) if (!KEEP.has(k) && k in this.store.defaults) this.store.data[k] = v;
     if (key) this.vault.setKey(key);
