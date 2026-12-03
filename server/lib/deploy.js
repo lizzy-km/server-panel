@@ -346,7 +346,7 @@ class DeployManager {
   /** Apps found on the server (a folder with releases/) with what we could learn about them, and whether the panel already has them. */
   async discover(serverId, baseDirs) {
     const host = this.servers.entry(serverId).host;
-    const dirs = [...new Set([this.config.appsBaseDir, ...(baseDirs || []), ...this.apps.filter((a) => a.serverId === serverId).map((a) => a.baseDir)].filter((x) => /^\/[A-Za-z0-9._/-]{1,200}$/.test(x || '')))];
+    const dirs = [...new Set([this.config.appsBaseDir, '/srv/apps', '/var/www', ...(baseDirs || []), ...this.apps.filter((a) => a.serverId === serverId).map((a) => a.baseDir)].filter((x) => /^\/[A-Za-z0-9._/-]{1,200}$/.test(x || '')))];
     const out = [];
     for (const base of dirs) {
       const r = await host.run('bash', ['-c', `BASE=$1; UD=$2
@@ -365,6 +365,14 @@ done; true`, '_', base, this.config.unitDir], { timeout: 30000, stdin: '' });
     return out;
   }
 
+  /** Automatic sync: restore every unknown app that left a settings file; the rest (older deploys) are returned for the user to complete. */
+  async sync(serverId, user) {
+    const found = (await this.discover(serverId)).filter((x) => !x.known);
+    const auto = found.filter((x) => x.hasManifest);
+    const r = auto.length ? await this.restore(serverId, auto.map((x) => ({ name: x.name, baseDir: x.baseDir })), user) : { restored: [], skipped: [] };
+    return { ...r, pending: found.filter((x) => !x.hasManifest) };
+  }
+
   /** Bring found apps back into the panel from their manifest (or, for apps deployed by an older panel, from what the server shows). */
   async restore(serverId, items, user) {
     const host = this.servers.entry(serverId).host;
@@ -376,7 +384,7 @@ done; true`, '_', base, this.config.unitDir], { timeout: 30000, stdin: '' });
       if (f.known) { skipped.push({ name: f.name, reason: 'Already in the panel' }); continue; }
       try {
         const dir = `${f.baseDir}/${f.name}`;
-        const r = await host.run('bash', ['-c', 'cat "$1/.panel-app.json" 2>/dev/null; echo "@@ENV"; cat "$1/shared/.env" 2>/dev/null; true', '_', dir], { timeout: 20000, stdin: '' });
+        const r = await host.run('bash', ['-c', 'cat "$1/.panel-app.json" 2>/dev/null; echo; echo "@@ENV"; cat "$1/shared/.env" 2>/dev/null; true', '_', dir], { timeout: 20000, stdin: '' });
         const [mfText, envText = ''] = (r.stdout || '').split('\n@@ENV\n');
         let m = null; try { m = JSON.parse(mfText); } catch { /* none or damaged */ }
         const input = m && typeof m === 'object' ? { ...m, name: f.name, baseDir: f.baseDir }
