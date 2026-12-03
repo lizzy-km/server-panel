@@ -469,7 +469,15 @@ function pageDeploy() {
   // Apps that are on the server but unknown to the panel (the panel keeps nothing itself: a re-added server or a new browser starts empty)
   const foundBox = h('div', {});
   async function loadFound() {
-    let r; try { r = await api('/api/apps/discover'); } catch { return; }
+    // apps that left a settings file are restored on their own; only the ones from an older panel (no file) wait for a repository URL
+    let s; try { s = await api('/api/apps/sync', { method: 'POST' }); } catch { return; }
+    if (s.restored.length) {
+      toast(`Restored ${s.restored.map((x) => x.name).join(', ')} from the server`);
+      const priv = s.restored.filter((x) => x.needsSecret).map((x) => x.name);
+      if (priv.length) toast(`${priv.join(', ')}: enter the access token or deploy key in the app's settings before the next deploy.`, true);
+      load();
+    }
+    const r = { found: s.pending };
     if (!r.found.length) { foundBox.replaceChildren(); return; }
     const rows = r.found.map((x) => {
       const need = !x.hasManifest; // an older panel left no settings file: the repository URL has to be typed in
@@ -488,8 +496,8 @@ function pageDeploy() {
       for (const s of res.skipped) toast(`${s.name}: ${s.reason}`, true);
       await load(); loadFound();
     });
-    foundBox.replaceChildren(h('div', { class: 'card', role: 'status' }, h('h2', { style: { margin: '0 0 4px' } }, `${r.found.length} app${r.found.length === 1 ? '' : 's'} found on this server`),
-      h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '6px' } }, 'These were deployed here before, but this panel does not know them yet (the panel keeps its settings in your browser). Restore them to manage them again; their settings and variables come from the server.'),
+    foundBox.replaceChildren(h('div', { class: 'card', role: 'status' }, h('h2', { style: { margin: '0 0 4px' } }, `${r.found.length} app${r.found.length === 1 ? '' : 's'} found on this server that need${r.found.length === 1 ? 's' : ''} a repository URL`),
+      h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '6px' } }, 'These were deployed here by an older panel and left no settings file. Type each repository URL once to bring the app back (the port and variables come from the server); the next deploy writes the settings file.'),
       ...rows.map((x) => x.el), h('div', { class: 'actions' }, go)));
   }
   // the Apps list comes first; the Laravel apps and the server setup are one tab away, and a warning strip only shows when tools are missing

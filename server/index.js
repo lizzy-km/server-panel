@@ -662,6 +662,11 @@ function createApp(overrides = {}) {
   scoped('POST', '/api/apps/detect', 'admin', async (ctx) => deploy.detect(ctx.srv.id, await readJson(ctx.req)));
   scoped('GET', '/api/apps', 'user', async (ctx) => ({ apps: deploy.list(ctx.srv.id, { admin: isAdmin(ctx) }), defaults: { baseDir: config.appsBaseDir } }));
   scoped('GET', '/api/apps/discover', 'admin', async (ctx) => ({ found: (await deploy.discover(ctx.srv.id)).filter((x) => !x.known) }));
+  scoped('POST', '/api/apps/sync', 'admin', async (ctx) => {
+    const r = await deploy.sync(ctx.srv.id, ctx.user.username);
+    if (r.restored.length) note(ctx, 'app_restore', `${r.restored.map((x) => x.name).join(', ')} (automatic)`);
+    return r;
+  });
   scoped('POST', '/api/apps/restore', 'admin', async (ctx) => {
     const b = await readJson(ctx.req);
     const r = await deploy.restore(ctx.srv.id, Array.isArray(b.items) ? b.items.slice(0, 50).map((i) => ({ name: String(i.name || ''), baseDir: String(i.baseDir || ''), repoUrl: String(i.repoUrl || ''), branch: String(i.branch || '') })) : [], ctx.user.username);

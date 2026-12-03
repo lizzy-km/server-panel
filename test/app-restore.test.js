@@ -53,6 +53,24 @@ test('after the server is re-added, its apps are found and restored with their s
   assert.equal((await st.call('POST', '/api/apps/restore', { items: [{ name: 'web', baseDir: found[0].baseDir }] })).json.skipped[0].reason, 'Already in the panel');
 });
 
+test('sync restores apps with a settings file by itself, also from other usual folders such as /var/www', { skip }, async () => {
+  st.app.store.data.apps = [];
+  const unit = (await st.call('GET', '/api/apps/discover')).json.found[0];
+  // a second app folder under another base directory, as a panel-deployed app in /var/www would be
+  const www = path.join(path.dirname(st.target.dirs.apps), 'www');
+  fs.mkdirSync(path.join(www, 'blog', 'releases'), { recursive: true });
+  fs.writeFileSync(path.join(www, 'blog', '.panel-app.json'), JSON.stringify({ v: 1, name: 'blog', repoUrl: 'file://' + repo.dir, branch: 'main', framework: 'static-html', baseDir: www }));
+  const orig = st.app.deploy.discover.bind(st.app.deploy);
+  st.app.deploy.discover = (id, extra) => orig(id, [...(extra || []), www]);
+  const r = (await st.call('POST', '/api/apps/sync', {})).json;
+  assert.deepEqual(r.restored.map((x) => x.name).sort(), ['blog', 'web'], JSON.stringify(r.skipped));
+  assert.equal(r.pending.length, 0);
+  assert.equal((await st.call('GET', '/api/apps')).json.apps.length, 2);
+  assert.equal((await st.call('POST', '/api/apps/sync', {})).json.restored.length, 0, 'a second sync changes nothing');
+  st.app.deploy.discover = orig; st.app.store.data.apps = [];
+  void unit;
+});
+
 test('an app deployed by an older panel (no settings file) needs its repository URL, then restores', { skip, timeout: 120000 }, async () => {
   const file = path.join(st.target.dirs.apps, 'web', '.panel-app.json');
   fs.rmSync(file);
