@@ -13,6 +13,7 @@ const path = require('path');
  */
 class Vault {
   constructor(dataDir, secret) {
+    this.held = new Map();
     if (secret) {
       this.key = crypto.scryptSync(String(secret), 'server-panel-vault-v1', 32);
       this.source = 'env';
@@ -31,6 +32,33 @@ class Vault {
     }
   }
 
+  // ---- browser-held secrets ----
+  // A secret the user chose to keep only in their browser is stored on the panel as a reference ("bv:<uuid>").
+  // The value lives in memory only, supplied by the browser while its vault is unlocked, and is dropped when
+  // the owning login session ends, the vault is locked, or it has not been used for a while.
+  static isRef(v) { return typeof v === 'string' && /^bv:[0-9a-f-]{36}$/.test(v); }
+
+  hold(owner, id, value) {
+    if (!Vault.isRef(id)) throw Object.assign(new Error('Invalid secret id'), { status: 400 });
+    const v = String(value ?? '');
+    if (!v || v.length > 64 * 1024) throw Object.assign(new Error('Invalid secret'), { status: 400 });
+    this.held.set(id, { value: v, owner, lastUsed: Date.now() });
+  }
+  release(owner, id) { const h = this.held.get(id); if (h && h.owner === owner) this.held.delete(id); }
+  dropOwner(owner) { for (const [id, h] of this.held) if (h.owner === owner) this.held.delete(id); }
+  sweepHeld(alive, idleMs) { const now = Date.now(); for (const [id, h] of this.held) if (!alive(h.owner) || now - h.lastUsed > idleMs) this.held.delete(id); }
+
+  /** The plain value of a user-supplied secret: references are looked up, anything else is returned unchanged. */
+  reveal(v) {
+    if (!Vault.isRef(v)) return v;
+    const h = this.held.get(v);
+    if (!h) throw Object.assign(new Error('This secret is kept in your browser vault and is locked. Unlock it with your passphrase (Servers page) and try again.'), { status: 409, reason: 'vault-locked' });
+    h.lastUsed = Date.now();
+    return h.value;
+  }
+  /** What to store for a user-supplied secret: a browser-held reference as it is, anything else encrypted. */
+  seal(v) { if (Vault.isRef(v)) { this.reveal(v); return v; } return this.encrypt(v); }
+
   encrypt(plain) {
     const iv = crypto.randomBytes(12);
     const c = crypto.createCipheriv('aes-256-gcm', this.key, iv);
@@ -39,6 +67,7 @@ class Vault {
   }
 
   decrypt(blob) {
+    if (Vault.isRef(blob)) return this.reveal(blob);
     if (typeof blob !== 'string' || !blob.startsWith('v1.')) throw new Error('Unrecognised secret format');
     const raw = Buffer.from(blob.slice(3), 'base64');
     const d = crypto.createDecipheriv('aes-256-gcm', this.key, raw.subarray(0, 12));

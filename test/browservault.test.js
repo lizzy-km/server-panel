@@ -77,3 +77,35 @@ test('blocked storage is reported, not thrown from reads', async () => {
     await assert.rejects(BrowserVault.create('longenough1'), /local storage and a secure page/);
   } finally { delete global.localStorage; }
 });
+
+test('secrets are stored in the same vault, survive lock/unlock, and the old array format still opens', async () => {
+  const mem = new Map();
+  global.localStorage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => { mem.set(k, String(v)); }, removeItem: (k) => { mem.delete(k); } };
+  try {
+    await BrowserVault.create('longenough1');
+    await BrowserVault.putSecret('bv:1', 'cloudflare-token-value');
+    await BrowserVault.putSecret('bv:2', 'registry-token');
+    assert.equal(BrowserVault.secretCount(), 2);
+    assert.ok(!mem.get(BV_KEY).includes('cloudflare'));
+    BrowserVault.lock();
+    assert.deepEqual(BrowserVault.secrets(), {});
+    await BrowserVault.unlock('longenough1');
+    assert.equal(BrowserVault.secrets()['bv:1'], 'cloudflare-token-value');
+    await BrowserVault.removeSecrets(['bv:1', 'bv:zz']);
+    assert.deepEqual(Object.keys(BrowserVault.secrets()), ['bv:2']);
+    await BrowserVault.put(srv);
+    assert.equal(BrowserVault.count(), 1); assert.equal(BrowserVault.secretCount(), 1);
+    BrowserVault.forget();
+
+    // legacy blob: plaintext was a bare array of servers
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await bvDeriveKey('legacy pass', salt, ITER);
+    const legacy = await bvSeal([srv], key, salt, ITER);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify([srv])));
+    const b64 = (u) => Buffer.from(u).toString('base64');
+    const old = { ...legacy, iv: b64(iv), ct: b64(ct) };
+    const r = await bvOpen(old, 'legacy pass');
+    assert.deepEqual(r.servers, [srv]); assert.deepEqual(r.secrets, {});
+  } finally { delete global.localStorage; }
+});

@@ -190,7 +190,7 @@ class DeployManager {
     };
     if (v.authType !== 'none') {
       if (!input.gitSecret) throw httpError(400, v.authType === 'token' ? 'An access token is required' : 'A deploy key (private key) is required');
-      app.secretEnc = this.vault.encrypt(String(input.gitSecret));
+      app.secretEnc = this.vault.seal(String(input.gitSecret));
     }
     this.apps.push(app);
     this.store.save();
@@ -205,7 +205,7 @@ class DeployManager {
     if (v.name && v.name !== app.name) throw httpError(400, 'An app cannot be renamed (its service and folders are named after it); create a new app instead');
     if (v.baseDir && v.baseDir !== app.baseDir) throw httpError(400, 'The apps directory cannot be changed after creation');
     Object.assign(app, v);
-    if (input.gitSecret) app.secretEnc = this.vault.encrypt(String(input.gitSecret));
+    if (input.gitSecret) app.secretEnc = this.vault.seal(String(input.gitSecret));
     if (app.authType === 'none') app.secretEnc = null;
     if (app.authType !== 'none' && !app.secretEnc) throw httpError(400, 'Provide the access token / deploy key for this authentication type');
     this.store.save();

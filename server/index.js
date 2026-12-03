@@ -204,6 +204,24 @@ function createApp(overrides = {}) {
     servers.dropOwner(ownerOf(ctx));
     return { ok: true };
   });
+  // Secrets (DNS tokens, registry/Git credentials, DB and S3 passwords) kept only in the browser: held in memory while unlocked.
+  route('POST', '/api/secrets', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req, 128 * 1024);
+    const items = Array.isArray(b.items) ? b.items : [{ id: b.id, value: b.value }];
+    if (items.length > 500) throw httpError(400, 'Too many secrets');
+    for (const i of items) vault.hold(ownerOf(ctx), String(i.id || ''), i.value);
+    return { ok: true, held: items.length };
+  });
+  route('DELETE', '/api/secrets', 'admin', async (ctx) => { vault.release(ownerOf(ctx), q(ctx, 'id')); return { ok: true }; });
+  // Which of these secret ids does the panel still refer to? (the browser prunes the rest from its vault)
+  route('POST', '/api/secrets/referenced', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req, 128 * 1024);
+    const dump = JSON.stringify(store.data);
+    const ids = (Array.isArray(b.ids) ? b.ids : []).map(String).filter((id) => Vault.isRef(id));
+    const referenced = ids.filter((id) => dump.includes(id));
+    for (const id of ids) if (!referenced.includes(id)) vault.release(ownerOf(ctx), id);
+    return { referenced };
+  });
   route('DELETE', '/api/servers/private', 'admin', async (ctx) => {
     const id = q(ctx, 'id');
     const rec = servers.removePrivate(ownerOf(ctx), id);

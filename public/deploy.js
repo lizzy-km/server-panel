@@ -266,6 +266,7 @@ function requirementsBar(preset, tools, onInstalled) {
  * Raw commands live under "Advanced" and only override the framework's defaults.
  */
 function appForm(app, apps, presets, tools) {
+  const gitOpt = secretOption('this token / key');
   const isNew = !app;
   const a = app || { branch: 'main', authType: 'none', healthPath: '/', healthTimeout: 30, keepReleases: 5, tokenUser: 'x-access-token', framework: 'node' };
   let framework = a.framework || 'node';
@@ -298,6 +299,7 @@ function appForm(app, apps, presets, tools) {
     const t = f.authType.value;
     secretBox.replaceChildren(...(t === 'none' ? [] : [
       ...(t === 'token' ? [field('Token username', f.tokenUser, 'GitHub: x-access-token')] : []),
+      gitOpt.el,
       field(t === 'token' ? 'Access token' : 'Deploy key (private key)', f.secret, t === 'key' ? 'Add the matching public key as a read-only deploy key on the repository. Stored encrypted.' : 'A personal access token with read access to the repository. Stored encrypted, never shown again.'),
     ]));
   };
@@ -386,7 +388,9 @@ function appForm(app, apps, presets, tools) {
     if (isNew) body.env = parseEnvLines(f.env.value);
     return body;
   };
-  return { el, read };
+  /** Call after read(): swaps the typed token/key for a browser-vault reference when that option is ticked. */
+  const seal = async (body) => { if (body.gitSecret) body.gitSecret = await gitOpt.wrap(body.gitSecret); return body; };
+  return { el, read, seal, discard: () => gitOpt.discard() };
 }
 const suggestPort = (apps) => { const used = new Set((apps || []).map((x) => x.port)); let p = 3000; while (used.has(p)) p += 1; return p; };
 
@@ -400,8 +404,8 @@ async function newAppDialog(apps, onCreated) {
   const close = modal('New app', h('div', {}, err, form.el, h('div', { class: 'actions' }, h('button', { onclick: () => close() }, 'Cancel'), create)), { wide: true });
   create.onclick = act(create, async () => {
     err.classList.add('hidden');
-    try { const r = await api('/api/apps', { method: 'POST', body: form.read() }); close(); toast(`Created ${r.app.name}. Click Deploy to publish it.`); onCreated(r.app); }
-    catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+    try { const r = await api('/api/apps', { method: 'POST', body: await form.seal(form.read()) }); close(); toast(`Created ${r.app.name}. Click Deploy to publish it.`); onCreated(r.app); }
+    catch (e) { await form.discard(); err.textContent = e.message; err.classList.remove('hidden'); }
   });
 }
 
@@ -674,8 +678,8 @@ function pageAppDetail(id) {
     const save = h('button', { class: 'primary', cmd: 'panel: saves the settings. They are used on the next deploy.' }, 'Save settings');
     save.onclick = act(save, async () => {
       err.classList.add('hidden');
-      try { const body = form.read(); delete body.env; const sv = await api('/api/apps', { method: 'PUT', body: { id, ...body } }); toast(sv.sitesUpdated && sv.sitesUpdated.length ? `Saved. nginx was regenerated for ${sv.sitesUpdated.join(', ')}. Other settings apply on the next deploy.` : 'Saved. Settings apply on the next deploy.'); if (sv.siteWarnings && sv.siteWarnings.length) fail(new Error(sv.siteWarnings.join('\n'))); await load(); }
-      catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+      try { const body = await form.seal(form.read()); delete body.env; const sv = await api('/api/apps', { method: 'PUT', body: { id, ...body } }); toast(sv.sitesUpdated && sv.sitesUpdated.length ? `Saved. nginx was regenerated for ${sv.sitesUpdated.join(', ')}. Other settings apply on the next deploy.` : 'Saved. Settings apply on the next deploy.'); if (sv.siteWarnings && sv.siteWarnings.length) fail(new Error(sv.siteWarnings.join('\n'))); await load(); }
+      catch (e) { await form.discard(); err.textContent = e.message; err.classList.remove('hidden'); }
     });
     const del = h('button', { class: 'danger', cmd: `systemctl stop ${app.unit || '<app service>'}; systemctl disable ...; rm ${app.unit ? '<unit file>' : ''}\nrm -rf ${app.baseDir}/${app.name}   # only if you tick “also delete the files”` }, 'Delete app…');
     del.onclick = () => {

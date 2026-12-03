@@ -174,12 +174,14 @@ class ServerRegistry {
   }
 
   dropOwner(owner) {
+    this.vault.dropOwner(owner);
     for (const [id, p] of this.privates) if (p.owner === owner) { this.drop(id); this.privates.delete(id); }
   }
 
   /** Drop private servers whose login session ended or that have been idle too long. */
   sweep() {
     const now = Date.now();
+    this.vault.sweepHeld(this.sessionAlive, this.idleMs);
     for (const [id, p] of this.privates) {
       if (!this.sessionAlive(p.owner) || now - p.lastUsed > this.idleMs) { this.drop(id); this.privates.delete(id); }
     }

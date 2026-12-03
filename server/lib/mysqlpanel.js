@@ -63,14 +63,14 @@ class MysqlPanel {
 
   create(input, user) {
     const v = this.clean(input); this.checkPassword(input.password);
-    const c = { id: crypto.randomUUID(), host: '127.0.0.1', port: 3306, ...v, passEnc: input.password ? this.vault.encrypt(String(input.password)) : null, created: new Date().toISOString(), createdBy: user };
+    const c = { id: crypto.randomUUID(), host: '127.0.0.1', port: 3306, ...v, passEnc: input.password ? this.vault.seal(String(input.password)) : null, created: new Date().toISOString(), createdBy: user };
     this.conns.push(c); this.store.save();
     return c;
   }
   update(id, input) {
     const c = this.find(id); const v = this.clean(input, { partial: true, selfId: id }); this.checkPassword(input.password);
     Object.assign(c, v);
-    if (input.password !== undefined && input.password !== null && input.password !== '__keep__') c.passEnc = input.password ? this.vault.encrypt(String(input.password)) : null;
+    if (input.password !== undefined && input.password !== null && input.password !== '__keep__') c.passEnc = input.password ? this.vault.seal(String(input.password)) : null;
     this.closeConn(id); this.store.save();
     return c;
   }
@@ -108,7 +108,7 @@ class MysqlPanel {
     const saved = input.id ? this.find(input.id) : null;
     const v = this.clean({ name: 'test', ...input }, { partial: false });
     this.checkPassword(input.password);
-    const pw = input.password !== undefined && input.password !== null && input.password !== '__keep__' ? String(input.password) : saved ? this.passwordOf(saved) : '';
+    const pw = input.password !== undefined && input.password !== null && input.password !== '__keep__' ? String(this.vault.reveal(String(input.password))) : saved ? this.passwordOf(saved) : '';
     const t0 = Date.now();
     const conn = await this.open({ host: '127.0.0.1', port: 3306, ...v }, pw);
     try {

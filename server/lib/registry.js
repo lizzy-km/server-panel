@@ -57,10 +57,10 @@ class RegistryManager {
   list() { return this.saved.map((r) => ({ id: r.id, name: r.name, registry: r.registry, display: label(r.registry), username: r.username, created: r.created })); }
 
   save({ registry, username, secret, name }) {
-    const v = checkLogin(registry, username, secret);
+    const v = checkLogin(registry, username, this.vault.reveal(secret));
     let rec = this.saved.find((r) => r.registry === v.registry && r.username === v.username);
     if (!rec) { rec = { id: crypto.randomUUID(), created: new Date().toISOString() }; this.saved.push(rec); }
-    Object.assign(rec, { name: String(name || '').trim().slice(0, 60) || `${label(v.registry)} (${v.username})`, registry: v.registry, username: v.username, secretEnc: this.vault.encrypt(v.secret) });
+    Object.assign(rec, { name: String(name || '').trim().slice(0, 60) || `${label(v.registry)} (${v.username})`, registry: v.registry, username: v.username, secretEnc: this.vault.seal(secret) });
     this.store.save();
     return { id: rec.id };
   }
@@ -79,7 +79,7 @@ class RegistryManager {
   }
 
   async login(host, { registry, username, secret }) {
-    const v = checkLogin(registry, username, secret);
+    const v = checkLogin(registry, username, this.vault ? this.vault.reveal(secret) : secret);
     const args = ['login', ...(v.registry ? [v.registry] : []), '-u', v.username, '--password-stdin'];
     const r = await host.runPriv('docker', args, { timeout: 60000, stdin: v.secret });
     if (!r.ok) {

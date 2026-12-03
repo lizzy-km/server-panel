@@ -83,16 +83,20 @@ function connectionDialog(existing, done, servers, { isNew } = {}) {
   const err = h('div', { class: 'alert crit hidden', role: 'alert', style: { whiteSpace: 'pre-wrap' } });
   const field = (l, el, hint) => h('div', { class: 'field' }, h('label', {}, l), el, hint ? h('div', { class: 'muted', style: { fontSize: '12px' } }, hint) : null);
   const body = () => ({ name: f.name.value.trim(), host: f.host.value.trim(), port: Number(f.port.value), user: f.user.value, database: f.database.value.trim(), tls: f.tls.checked, via: f.via.value, ...(f.password.value !== '' || !edit ? { password: f.password.value } : {}) });
+  const pwOpt = secretOption('this password');
   const test = h('button', { cmd: 'sql: SELECT VERSION(), CURRENT_USER()   -- a one-off connection, nothing is saved' }, 'Test connection');
   test.onclick = act(test, async () => { err.classList.add('hidden'); try { const r = await post('/api/mysql/test', { ...body(), id: edit ? existing.id : undefined, password: f.password.value !== '' || !edit ? f.password.value : '__keep__' }); toast(`Connected: ${r.version} as ${r.currentUser} (${r.ms} ms)`); } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); } });
   const go = h('button', { class: 'primary', cmd: 'panel: saves the connection (the password is stored encrypted)' }, edit ? 'Save' : 'Save connection');
   go.onclick = act(go, async () => {
     err.classList.add('hidden');
-    try { const r = edit ? await myApi('/api/mysql/connections', { method: 'PUT', body: { id: existing.id, ...body() } }) : await post('/api/mysql/connections', body()); close(); toast('Saved'); done(r.connection); } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+    try {
+      const b = body(); if (b.password) b.password = await pwOpt.wrap(b.password);
+      const r = edit ? await myApi('/api/mysql/connections', { method: 'PUT', body: { id: existing.id, ...b } }) : await post('/api/mysql/connections', b); close(); toast('Saved'); done(r.connection);
+    } catch (e) { await pwOpt.discard(); err.textContent = e.message; err.classList.remove('hidden'); }
   });
   const close = modal(edit ? `Edit ${existing.name}` : 'Add a database connection', h('div', {}, err,
     field('Name', f.name), h('div', { class: 'grid2' }, field('Host', f.host, 'For WAMP / XAMPP: 127.0.0.1'), field('Port', f.port)),
-    h('div', { class: 'grid2' }, field('User', f.user), field('Password', f.password)),
+    h('div', { class: 'grid2' }, field('User', f.user), field('Password', f.password)), pwOpt.el,
     field('Default database (optional)', f.database), field('How to reach it', f.via, 'Through SSH uses the managed server’s own network: its database never needs to be open to the internet.'),
     h('label', { class: 'row', style: { margin: '6px 0' } }, f.tls, 'Use TLS (encrypted connection; for databases on other machines)'),
     h('div', { class: 'actions' }, h('button', { onclick: () => close() }, 'Cancel'), test, go)), { wide: true });

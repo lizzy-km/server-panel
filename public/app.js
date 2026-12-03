@@ -1137,6 +1137,7 @@ function pageDocker() {
     const user = h('input', { value: username, style: { width: '100%' }, autocomplete: 'off' });
     const secret = h('input', { type: 'password', style: { width: '100%' }, autocomplete: 'new-password' });
     const remember = h('input', { type: 'checkbox' });
+    const regSecret = secretOption('the remembered login');
     // pick where you are logging in: the form fills in what that registry expects and says where to get the token
     const GUIDE = [
       { label: 'Docker Hub', registry: '', ph: 'empty = Docker Hub', user: 'Your Docker Hub username', secret: 'An access token (hub.docker.com → Account settings → Personal access tokens). Read-only is enough to pull.' },
@@ -1154,11 +1155,12 @@ function pageDocker() {
     modal('Log in to a registry', h('div', {}, presets, h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '0 0 6px' } }, 'Where do you log in?'), chosen, field('Registry', reg), h('div', { class: 'field' }, h('label', {}, 'Username'), user, userHint),
       h('div', { class: 'field' }, h('label', {}, 'Password or access token'), secret, secretHint),
       h('label', { class: 'row', style: { gap: '6px', alignItems: 'center' } }, remember, 'Remember in the panel (encrypted) so I can log in on other servers'),
+      regSecret.el,
       h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '8px' } }, 'The secret is sent to the server on stdin, never in a command line. Docker keeps it in the server user\'s ~/.docker/config.json (base64, not encrypted) unless a credential helper is installed there.')),
     { actions: [
       { label: 'Cancel', onclick: (c) => c() },
       { label: 'Log in', cls: 'primary', cmd: 'docker login [registry] -u <user> --password-stdin   # the secret is piped to stdin', onclick: async (close) => {
-        try { const r = await api('/api/registry/login', { method: 'POST', body: { registry: reg.value, username: user.value, secret: secret.value, remember: remember.checked } }); secret.value = ''; close(); toast(`Logged in to ${r.registry} as ${r.username}`); load(); } catch (e) { fail(e); }
+        try { const sv = remember.checked ? await regSecret.wrap(secret.value) : secret.value; const r = await api('/api/registry/login', { method: 'POST', body: { registry: reg.value, username: user.value, secret: sv, remember: remember.checked } }); secret.value = ''; close(); toast(`Logged in to ${r.registry} as ${r.username}`); load(); } catch (e) { await regSecret.discard(); fail(e); }
       } },
     ] });
   }
@@ -2384,7 +2386,39 @@ function hostKeyConfirm(fp, onChange) {
 
 // ---------------------------------------------------------------- browser-only servers
 /** Servers kept only in this browser (encrypted with a passphrase). The panel holds them in memory while they are unlocked. */
-const vaultPending = () => BrowserVault.exists() && BrowserVault.count() > state.servers.filter((x) => x.private).length;
+const lockedServerCount = () => Math.max(0, BrowserVault.count() - state.servers.filter((x) => x.private).length);
+const vaultPending = () => BrowserVault.exists() && (lockedServerCount() > 0 || (!BrowserVault.unlocked() && BrowserVault.secretCount() > 0));
+const lockedSummary = () => [lockedServerCount() ? `${lockedServerCount()} server${lockedServerCount() === 1 ? '' : 's'}` : '', BrowserVault.secretCount() ? `${BrowserVault.secretCount()} saved secret${BrowserVault.secretCount() === 1 ? '' : 's'} (tokens, passwords)` : ''].filter(Boolean).join(' and ');
+
+/**
+ * "Keep this secret only in this browser" option for forms that take a token or password.
+ * wrap(value) returns a reference the panel can store instead of the value (the value stays in the encrypted
+ * browser vault and is held by the panel in memory while unlocked); discard() undoes it if saving then fails.
+ */
+function secretOption(what = 'this secret') {
+  const ok = BrowserVault.storageOk();
+  const cb = h('input', { type: 'checkbox', checked: ok });
+  let made = null;
+  return {
+    el: ok ? h('label', { class: 'row', style: { gap: '6px', alignItems: 'center', margin: '4px 0 10px', fontSize: '13px' } }, cb, `Keep ${what} only in this browser (encrypted with your passphrase; the panel holds it in memory while unlocked)`) : null,
+    checked: () => ok && cb.checked,
+    async wrap(value) {
+      if (!value || !ok || !cb.checked) return value;
+      if (!await ensureVault()) throw new Error('Unlock or create the browser vault to keep this only in the browser, or untick the option.');
+      const id = 'bv:' + crypto.randomUUID();
+      await api('/api/secrets', { method: 'POST', body: { id, value } });
+      try { await BrowserVault.putSecret(id, value); } catch (e) { await api('/api/secrets?id=' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => {}); throw e; }
+      made = id; return id;
+    },
+    async discard() {
+      if (!made) return;
+      const id = made; made = null;
+      await api('/api/secrets?id=' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => {});
+      await BrowserVault.removeSecrets([id]).catch(() => {});
+    },
+  };
+}
+
 
 function passphraseDialog({ create, title }) {
   return new Promise((resolve) => {
@@ -2420,6 +2454,15 @@ function passphraseDialog({ create, title }) {
 async function restorePrivateServers() {
   const have = new Set(state.servers.filter((x) => x.private).map((x) => x.id));
   const failed = [];
+  const sec = BrowserVault.secrets(); const ids = Object.keys(sec);
+  if (ids.length) {
+    try {
+      await api('/api/secrets', { method: 'POST', body: { items: ids.map((id) => ({ id, value: sec[id] })) } });
+      const r = await api('/api/secrets/referenced', { method: 'POST', body: { ids } });
+      const gone = ids.filter((id) => !r.referenced.includes(id)); // the panel no longer uses these: drop them from the vault
+      if (gone.length) await BrowserVault.removeSecrets(gone);
+    } catch (e) { failed.push(`secrets: ${e.message}`); }
+  }
   for (const v of BrowserVault.list()) {
     if (have.has(v.id)) continue;
     try { await api('/api/servers/private', { method: 'POST', body: v }); } catch (e) { failed.push(`${v.name}: ${e.message}`); }
@@ -2441,7 +2484,7 @@ async function ensureVault() {
 
 async function unlockBrowserServers() {
   if (!await ensureVault()) return;
-  toast(`${BrowserVault.list().length} browser-only server${BrowserVault.list().length === 1 ? '' : 's'} unlocked`);
+  toast(`Browser vault unlocked (${BrowserVault.list().length} server${BrowserVault.list().length === 1 ? '' : 's'}, ${Object.keys(BrowserVault.secrets()).length} secret${Object.keys(BrowserVault.secrets()).length === 1 ? '' : 's'})`);
   render();
 }
 async function lockBrowserServers() {
@@ -2452,7 +2495,7 @@ async function lockBrowserServers() {
   render();
 }
 function forgetBrowserServers() {
-  return confirmDialog('Forget all browser-only servers?', 'This deletes the encrypted servers and SSH keys saved in this browser. The panel is told to drop them too. The servers themselves are not touched.', 'Forget all').then(async (yes) => {
+  return confirmDialog('Forget all browser-only servers?', 'This deletes the encrypted servers, SSH keys and saved secrets (API tokens, passwords) in this browser. Things on the panel that depend on them stop working until you enter them again. The panel is told to drop them too. The servers themselves are not touched.', 'Forget all').then(async (yes) => {
     if (!yes) return;
     try { await api('/api/servers/private/lock', { method: 'POST' }); } catch { /* ignore */ }
     BrowserVault.forget(); await loadServers(); toast('Browser-only servers forgotten'); render();
@@ -2473,7 +2516,7 @@ function changeVaultPassphrase() {
 function vaultBanner() {
   if (!state.user || state.user.role !== 'admin' || !vaultPending() || BrowserVault.unlocked()) return null;
   return h('div', { class: 'alert', role: 'status', style: { display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' } },
-    h('span', { class: 'grow' }, `${BrowserVault.count()} server${BrowserVault.count() === 1 ? ' is' : 's are'} kept in this browser and locked.`),
+    h('span', { class: 'grow' }, `${lockedSummary()} kept in this browser and locked.`),
     h('button', { class: 'sm primary', onclick: unlockBrowserServers }, 'Unlock'));
 }
 
@@ -2630,7 +2673,7 @@ function pageServers() {
   function draw() {
     const rows = current;
     const local = state.servers.find((x) => x.kind === 'local');
-    const locked = vaultPending() ? h('div', { class: 'items', style: { marginBottom: '12px' } }, itemCard({ title: `${BrowserVault.count() - rows.filter((x) => x.private).length} server${BrowserVault.count() - rows.filter((x) => x.private).length === 1 ? '' : 's'} kept in this browser`, badge: h('span', { class: 'badge warn' }, 'locked'), sub: h('span', { class: 'muted' }, 'Encrypted in this browser. Unlock them with your passphrase to use them.'), meta: [], actions: [h('button', { class: 'sm primary', onclick: unlockBrowserServers }, 'Unlock'), h('button', { class: 'sm', onclick: forgetBrowserServers }, 'Forget…')] })) : null;
+    const locked = vaultPending() ? h('div', { class: 'items', style: { marginBottom: '12px' } }, itemCard({ title: `${lockedSummary()} kept in this browser`, badge: h('span', { class: 'badge warn' }, 'locked'), sub: h('span', { class: 'muted' }, 'Encrypted in this browser. Unlock them with your passphrase to use them.'), meta: [], actions: [h('button', { class: 'sm primary', onclick: unlockBrowserServers }, 'Unlock'), h('button', { class: 'sm', onclick: forgetBrowserServers }, 'Forget…')] })) : null;
     vaultBtns.replaceChildren(...(BrowserVault.unlocked() ? [h('button', { cmd: 'panel: drops the browser-only servers from the panel’s memory; they stay encrypted in this browser', onclick: lockBrowserServers }, 'Lock browser servers'), actionMenu([{ label: 'Change vault passphrase…', cmd: 'browser: re-encrypts the vault with a new passphrase', onclick: changeVaultPassphrase }, { label: 'Forget all browser servers…', cls: 'danger', cmd: 'browser: deletes the encrypted servers saved in this browser', onclick: forgetBrowserServers }], 'Vault options')] : []));
     if (!rows.length) {
       strip.className = 'strip hidden';
@@ -2679,7 +2722,7 @@ function pageServers() {
   load().catch(fail);
   const vaultNote = state.features.vault === 'env' ? 'SSH keys are encrypted with PANEL_SECRET.' : 'SSH keys are encrypted with a key stored in the panel’s data directory. Set PANEL_SECRET to keep that key off disk.';
   return h('div', {}, pageHeader('Servers', 'Machines this panel manages over SSH', vaultBtns, testAllBtn, h('button', { class: 'primary', onclick: addServerDialog }, 'Add server')), strip, box,
-    h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '14px' } }, `${vaultNote} Servers marked “this browser only” are not stored on the panel at all: they live encrypted in this browser and the panel holds them in memory while unlocked. Private keys are never shown again after upload.`));
+    h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '14px' } }, `${vaultNote} Servers marked “this browser only” (and secrets you keep in the browser) are not stored on the panel at all: they live encrypted in this browser and the panel holds them in memory while unlocked. Private keys are never shown again after upload.`));
 }
 
 // ---------------------------------------------------------------- users
