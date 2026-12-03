@@ -3,7 +3,9 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { loadConfig } = require('./config');
-const { JsonStore, AuditLog } = require('./lib/store');
+const os = require('os');
+const { JsonStore, AuditLog, MemoryStore, MemoryAudit } = require('./lib/store');
+const { StateHolder } = require('./lib/state');
 const { Auth, httpError, safeEq, verifyPassword } = require('./lib/auth');
 const { Vault } = require('./lib/vault');
 const { ServerRegistry } = require('./lib/servers');
@@ -44,13 +46,21 @@ function mergeEnvText(text, vars) {
 
 function createApp(overrides = {}) {
   const config = { ...loadConfig(), ...overrides };
-  const store = new JsonStore(path.join(config.dataDir, 'panel.json'), {
-    users: [], sessions: {}, servers: [], apps: [], sites: [], deploys: [], laravel: [], registries: [], filePins: {}, settings: { alerts: { cpu: 90, mem: 90, disk: 90 } },
-  });
-  const audit = new AuditLog(path.join(config.dataDir, 'audit.log'));
+  const defaults = {
+    users: [], sessions: {}, servers: [], apps: [], sites: [], deploys: [], laravel: [], registries: [], filePins: {}, backups: [], dnsAccounts: [], dbconns: [], settings: { alerts: { cpu: 90, mem: 90, disk: 90 } },
+  };
+  // stateless: nothing is written under the data folder; scratch files (deploy logs, DB safety dumps) go to a temp folder removed on exit
+  if (config.stateless) {
+    config.workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-work-'));
+    process.once('exit', () => { try { fs.rmSync(config.workDir, { recursive: true, force: true }); } catch { /* ignore */ } });
+  } else config.workDir = config.dataDir;
+  const store = config.stateless ? new MemoryStore(defaults) : new JsonStore(path.join(config.dataDir, 'panel.json'), defaults);
+  const audit = config.stateless ? new MemoryAudit() : new AuditLog(path.join(config.dataDir, 'audit.log'));
   const auth = new Auth(store, { sessionHours: config.sessionHours, setupToken: config.setupToken });
-  const vault = new Vault(config.dataDir, config.secret);
+  const vault = new Vault(config.dataDir, config.secret, { memory: config.stateless });
+  if (config.stateless && config.adminUser && config.adminPassword && auth.needsSetup()) auth.createUser(config.adminUser, config.adminPassword, 'admin');
   auth.vault = vault;
+  const sha = (t) => require('crypto').createHash('sha256').update(String(t)).digest('hex');
   const servers = new ServerRegistry({ store, vault, config });
   servers.sessionAlive = (h) => { const s = store.data.sessions[h]; return !!s && s.expires > Date.now(); };
   const deploy = new DeployManager({ store, vault, servers, config });
@@ -62,6 +72,10 @@ function createApp(overrides = {}) {
   const registry = new RegistryManager({ store, vault });
   const sshconfig = new SshConfigManager({ servers, config });
   const mysqlp = new MysqlPanel({ store, vault, servers, config });
+  const stateAlive = (h) => { const s = store.data.sessions[h]; return !!s && s.expires > Date.now(); };
+  const state = new StateHolder({ store, vault, idleMs: config.privateIdleMinutes * 60000, reset: () => { try { mysqlp.closeAll(); } catch { /* ignore */ } servers.dropAll(); servers.privates.clear(); vault.held.clear(); } });
+  const stateSweep = config.stateless ? setInterval(() => state.sweep(stateAlive), 30000) : null;
+  if (stateSweep && stateSweep.unref) stateSweep.unref();
   const security = new SecurityManager({ servers, config, ssh: sshconfig });
   const backups = new BackupManager({ store, vault, servers, config, databases, deploy });
   // an app's port changed and a deploy has made the new port live: repoint nginx sites that proxy to it
@@ -104,7 +118,8 @@ function createApp(overrides = {}) {
     setupRequired: auth.needsSetup(),
     setupHelp: auth.needsSetup() ? runtimeHow : undefined,
     user: ctx.user ? auth.publicUser(ctx.user) : null,
-    features: { exec: config.enableExec, local: config.enableLocal, vault: vault.source },
+    features: { exec: config.enableExec, local: config.enableLocal, vault: vault.source, stateless: config.stateless },
+    state: config.stateless ? { loaded: state.loaded, mine: !!ctx.token && state.isOwner(sha(ctx.token)) } : undefined,
     version: appVersion,
   }));
 
@@ -139,6 +154,7 @@ function createApp(overrides = {}) {
   });
 
   route('POST', '/api/logout', 'user', async (ctx) => {
+    if (config.stateless && ctx.token) state.release(sha(ctx.token));
     if (ctx.token) servers.dropOwner(require('crypto').createHash('sha256').update(String(ctx.token)).digest('hex'));
     auth.destroySession(ctx.token);
     ctx.clearCookie = true;
@@ -184,8 +200,25 @@ function createApp(overrides = {}) {
     return { ok: true };
   });
 
+  // --- stateless mode: the browser keeps the encrypted configuration, the panel holds it in memory for one signed-in session ---
+  route('GET', '/api/state', 'admin', async (ctx) => {
+    if (!config.stateless) return { stateless: false };
+    const mine = state.isOwner(sha(ctx.token));
+    return { stateless: true, loaded: state.loaded, mine, rev: store.rev, ...(mine ? { data: state.snapshot(), key: vault.exportKey() } : {}) };
+  });
+  route('POST', '/api/state', 'admin', async (ctx) => {
+    if (!config.stateless) throw httpError(400, 'This panel is not running in stateless mode');
+    const b = await readJson(ctx.req, 64 * 1024 * 1024);
+    state.claim(sha(ctx.token), b.data, b.key, stateAlive);
+    note(ctx, 'state_load', `${(b.data && b.data.servers ? b.data.servers.length : 0)} server(s) loaded from the browser`);
+    return { ok: true, rev: store.rev, key: vault.exportKey() };
+  });
+  route('POST', '/api/state/clear', 'user', async (ctx) => {
+    if (config.stateless) state.release(sha(ctx.token));
+    return { ok: true };
+  });
+
   // --- managed servers ---
-  const sha = (t) => require('crypto').createHash('sha256').update(String(t)).digest('hex');
   const ownerOf = (ctx) => sha(ctx.token);
   route('GET', '/api/servers', 'user', async (ctx) => ({ servers: servers.list(ownerOf(ctx)) }));
 
@@ -1283,11 +1316,18 @@ function createApp(overrides = {}) {
       }
       if (r.perm !== 'public' && !ctx.user) throw httpError(401, 'Authentication required');
       if (r.perm === 'admin' && ctx.user.role !== 'admin') throw httpError(403, 'Administrator access required');
+      if (config.stateless && ctx.token) {
+        const me = sha(ctx.token);
+        state.touch(me);
+        // every change needs the browser's state to be loaded first, or it would vanish on the next restart
+        if (req.method !== 'GET' && r.perm !== 'public' && !/^\/api\/(state|logout|servers\/private\/lock)/.test(url.pathname) && !state.isOwner(me)) throw Object.assign(httpError(409, 'Unlock your browser vault first (the panel keeps nothing on disk)'), { reason: 'state-not-loaded' });
+      }
       if (r.scoped) ctx.srv = servers.entry(url.searchParams.get('server'), ctx.token ? sha(ctx.token) : '');
 
       const result = await r.handler(ctx);
       if (res.headersSent) return undefined; // streamed (download)
 
+      if (config.stateless) { res.setHeader('X-Panel-Rev', String(store.rev)); if (ctx.token) res.setHeader('X-Panel-State', state.isOwner(sha(ctx.token)) ? 'mine' : state.loaded ? 'other' : 'none'); }
       const flags = `HttpOnly; SameSite=Strict; Path=/${config.secureCookies ? '; Secure' : ''}`;
       if (ctx.setCookie) res.setHeader('Set-Cookie', `${COOKIE}=${ctx.setCookie}; Max-Age=${config.sessionHours * 3600}; ${flags}`);
       if (ctx.clearCookie) res.setHeader('Set-Cookie', `${COOKIE}=; Max-Age=0; ${flags}`);
@@ -1307,12 +1347,14 @@ function createApp(overrides = {}) {
 }
 
 function main() {
-  const app = createApp();
+  // the command-line panel is stateless unless PANEL_STATELESS=false
+  const app = createApp({ stateless: !/^(0|false|no|off)$/i.test(process.env.PANEL_STATELESS || '') });
   app.main = true;
   app.server.listen(app.config.port, app.config.host, () => {
     const { host, port } = app.config;
     console.log(`Server Panel listening on http://${host}:${port}`);
-    console.log(`Managing ${app.servers.records.length} remote server(s)${app.config.enableLocal ? ' + this host' : ''}; secrets encrypted with ${app.vault.source === 'env' ? 'PANEL_SECRET' : 'data/master.key'}`);
+    console.log(`Managing ${app.servers.records.length} remote server(s)${app.config.enableLocal ? ' + this host' : ''}; ${app.config.stateless ? 'stateless: configuration is kept in your browser, nothing is written to disk' : `secrets encrypted with ${app.vault.source === 'env' ? 'PANEL_SECRET' : 'data/master.key'}`}`);
+    if (app.config.stateless && !app.config.adminUser) console.log('Tip: set PANEL_ADMIN_USER and PANEL_ADMIN_PASSWORD (10+ characters). Without them the admin account only exists until the panel restarts, because nothing is written to disk.');
     if (app.auth.needsSetup()) {
       console.log('\nFirst run: open the panel and create the admin account.');
       if (app.config.setupToken) console.log('Setup token: the value of PANEL_SETUP_TOKEN\n');

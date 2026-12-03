@@ -33,7 +33,7 @@ const cmd = (v, label) => {
 class DeployManager {
   constructor({ store, vault, servers, config }) {
     Object.assign(this, { store, vault, servers, config });
-    this.runner = new Runner(path.join(config.dataDir, 'jobs'));
+    this.runner = new Runner(path.join(config.workDir || config.dataDir, 'jobs'));
     this.running = new Map(); // appId -> deployId
     this.hookHits = new Map();
     const d = store.data;

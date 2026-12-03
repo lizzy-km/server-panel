@@ -109,3 +109,19 @@ test('secrets are stored in the same vault, survive lock/unlock, and the old arr
     assert.deepEqual(r.servers, [srv]); assert.deepEqual(r.secrets, {});
   } finally { delete global.localStorage; }
 });
+
+test('the whole panel state can be stored in the vault', async () => {
+  const mem = new Map();
+  global.localStorage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => { mem.set(k, String(v)); }, removeItem: (k) => { mem.delete(k); } };
+  try {
+    await BrowserVault.create('longenough1');
+    assert.equal(BrowserVault.hasState(), false);
+    await BrowserVault.setState({ data: { servers: [{ name: 'x', keyEnc: 'v1.zzz' }] }, key: 'ab'.repeat(32), rev: 4 });
+    assert.equal(BrowserVault.hasState(), true);
+    assert.ok(!mem.get(BV_KEY).includes('v1.zzz') && !mem.get(BV_KEY).includes('abab'));
+    BrowserVault.lock(); assert.equal(BrowserVault.getState(), null);
+    await BrowserVault.unlock('longenough1');
+    assert.equal(BrowserVault.getState().rev, 4);
+    assert.equal(BrowserVault.getState().data.servers[0].name, 'x');
+  } finally { delete global.localStorage; }
+});

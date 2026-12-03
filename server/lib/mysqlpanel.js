@@ -345,7 +345,7 @@ class MysqlPanel {
     await write('SET FOREIGN_KEY_CHECKS=1;\nSET UNIQUE_CHECKS=1;\n');
   }
 
-  safetyDir() { const d = path.join(this.config.dataDir, 'db-safety'); fs.mkdirSync(d, { recursive: true, mode: 0o700 }); return d; }
+  safetyDir() { const d = path.join(this.config.workDir || this.config.dataDir, 'db-safety'); fs.mkdirSync(d, { recursive: true, mode: 0o700 }); return d; }
 
   /** Export to a gzip file inside the panel's data folder (taken before an import replaces things). */
   async safetyExport(id, db) {

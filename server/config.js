@@ -34,6 +34,10 @@ function loadConfig(env = process.env) {
     secret: env.PANEL_SECRET || '',
     secureCookies: bool(env.PANEL_SECURE_COOKIES, false),
     sessionHours: Number(env.PANEL_SESSION_HOURS || 12),
+    // stateless: no data folder at all. Configuration lives encrypted in the browser and is held in memory (see server/lib/state.js)
+    stateless: bool(env.PANEL_STATELESS, false),
+    adminUser: env.PANEL_ADMIN_USER || '',
+    adminPassword: env.PANEL_ADMIN_PASSWORD || '',
     privateIdleMinutes: Number(env.PANEL_PRIVATE_SERVER_IDLE_MINUTES || 240),
     sampleIntervalMs: Number(env.PANEL_SAMPLE_MS || 3000),
     historyLength: Number(env.PANEL_HISTORY || 200),

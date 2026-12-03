@@ -187,6 +187,8 @@ class ServerRegistry {
     }
   }
 
+  dropAll() { for (const id of [...this.entries.keys()]) this.drop(id); }
+
   closeAll() {
     clearInterval(this.sweeper); for (const id of [...this.entries.keys()]) this.drop(id); }
 

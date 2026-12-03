@@ -93,6 +93,28 @@ while the vault is locked. Panel **login** passwords are not part of this: the p
 Needs a secure page (HTTPS or `localhost`) because browsers only offer Web Crypto there; on plain HTTP the option is disabled.
 Limits: app webhooks and scheduled backups for a browser-only server only work while it is unlocked, and other admins cannot see or use it.
 
+## Stateless: nothing saved on the panel
+
+Started from the command line, the panel runs **stateless** (set `PANEL_STATELESS=false` for the older mode that keeps `panel.json`,
+`audit.log` and `master.key` in the data folder). In stateless mode the panel writes **nothing** to the data folder (it is not even created):
+
+- Everything it knows (servers and SSH keys, apps, domains, DNS accounts and tokens, backup jobs, registries, DB connections, file pins,
+  alert settings) is kept **encrypted in your browser** (`localStorage`, PBKDF2-SHA256 + AES-256-GCM with a passphrase you choose; the
+  passphrase is never stored or sent).
+- After you sign in, the browser asks for the passphrase and hands the state to the panel, which holds it **in memory**. Every change is
+  pulled back and re-encrypted in the browser within a moment. The panel's own encryption key for stored keys and tokens is made fresh
+  in memory and travels inside that encrypted state, so it survives restarts without ever touching disk.
+- One signed-in browser owns the loaded state at a time. **Lock panel**, signing out, the session ending, or `PANEL_PRIVATE_SERVER_IDLE_MINUTES`
+  (default 240) of no use wipes it from the panel's memory; another browser then starts with its own (or an empty) state.
+  A second browser that signs in while the panel is loaded is told it is in use.
+- A panel restart (or an idle wipe) loses nothing: the browser hands the state back automatically.
+- **Login accounts** cannot live in a browser (the panel must check passwords itself). Put the admin in the environment:
+  `PANEL_ADMIN_USER` and `PANEL_ADMIN_PASSWORD` (at least 10 characters). Sessions, two-step secrets and the audit log (last 1,000 entries)
+  stay in memory and are gone after a restart. Scratch files (deploy logs, database safety dumps) go to a temporary folder deleted on exit.
+- Needs a secure page (HTTPS or `localhost`); the browser's Web Crypto is unavailable on plain HTTP.
+- While nobody has unlocked the panel, it manages nothing: app webhooks, redeploys and anything else that needs its configuration wait until
+  you unlock. Clearing the browser's site data deletes the configuration, and a forgotten passphrase cannot be recovered.
+
 ## Deploying apps (any framework)
 
 **New app → paste the Git repository → Detect framework** (or pick one from the list). The panel fills in the build, start, serving and health settings.
@@ -268,6 +290,8 @@ From inside a container, reach servers by their normal IP/hostname; use `host.do
 | `PANEL_USE_SUDO` | `true` | Local host only: use `sudo -n` when not root |
 | `PANEL_SECURE_COOKIES` | `false` | Set `true` behind HTTPS |
 | `PANEL_PUBLIC_URL` | *(request host)* | Base URL shown for webhook URLs (set behind a reverse proxy) |
+| `PANEL_STATELESS` | `true` | `false` brings back the data folder (`panel.json`, `audit.log`, `master.key`) |
+| `PANEL_ADMIN_USER` / `PANEL_ADMIN_PASSWORD` | *(unset)* | Admin account for stateless mode (10+ character password) |
 | `PANEL_SESSION_HOURS` | `12` | Session lifetime |
 | `PANEL_PRIVATE_SERVER_IDLE_MINUTES` | `240` | Minutes without use before a browser-only server is dropped from the panel's memory |
 | `PANEL_MAX_UPLOAD_MB` | `200` | Upload limit |
