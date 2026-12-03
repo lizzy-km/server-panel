@@ -661,6 +661,13 @@ function createApp(overrides = {}) {
   route('GET', '/api/presets', 'user', async () => ({ presets: require('./lib/presets').publicPresets() }));
   scoped('POST', '/api/apps/detect', 'admin', async (ctx) => deploy.detect(ctx.srv.id, await readJson(ctx.req)));
   scoped('GET', '/api/apps', 'user', async (ctx) => ({ apps: deploy.list(ctx.srv.id, { admin: isAdmin(ctx) }), defaults: { baseDir: config.appsBaseDir } }));
+  scoped('GET', '/api/apps/discover', 'admin', async (ctx) => ({ found: (await deploy.discover(ctx.srv.id)).filter((x) => !x.known) }));
+  scoped('POST', '/api/apps/restore', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req);
+    const r = await deploy.restore(ctx.srv.id, Array.isArray(b.items) ? b.items.slice(0, 50).map((i) => ({ name: String(i.name || ''), baseDir: String(i.baseDir || ''), repoUrl: String(i.repoUrl || ''), branch: String(i.branch || '') })) : [], ctx.user.username);
+    note(ctx, 'app_restore', r.restored.map((x) => x.name).join(', ') || 'none');
+    return r;
+  });
   scoped('POST', '/api/apps', 'admin', async (ctx) => {
     const b = await readJson(ctx.req, 256 * 1024);
     const app = deploy.create(ctx.srv.id, b, ctx.user.username);
@@ -680,6 +687,7 @@ function createApp(overrides = {}) {
     const before = appOf(ctx, b.id); const shape = (a) => JSON.stringify({ f: a.framework || 'node', s: require('./lib/presets').resolve(a).spa, o: require('./lib/presets').resolve(a).outputDir });
     const was = shape(before);
     const app = deploy.update(b.id, b);
+    deploy.writeManifest(app);
     note(ctx, 'app_update', app.name);
     // the nginx configuration depends on the framework: regenerate the domains of this app when it changed
     const sitesUpdated = []; const siteWarnings = [];

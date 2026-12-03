@@ -466,10 +466,36 @@ function pageDeploy() {
     }) : h('div', { class: 'empty' }, 'No app matches')) : h('div', { class: 'empty' }, admin ? h('div', {}, h('p', {}, 'No apps yet.'), h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Create one to deploy a project from Git (Node, Next.js, React, PHP, Python, Java and more) with a zero-downtime switch and automatic rollback. Already running a Laravel app? Add it on the “Laravel apps” tab.'), h('button', { class: 'primary', onclick: () => newAppDialog(apps, (a) => { location.hash = `#/deploy/${a.id}`; }) }, 'Create your first app')) : 'No apps yet.'));
     if (hadFocus) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
   }
+  // Apps that are on the server but unknown to the panel (the panel keeps nothing itself: a re-added server or a new browser starts empty)
+  const foundBox = h('div', {});
+  async function loadFound() {
+    let r; try { r = await api('/api/apps/discover'); } catch { return; }
+    if (!r.found.length) { foundBox.replaceChildren(); return; }
+    const rows = r.found.map((x) => {
+      const need = !x.hasManifest; // an older panel left no settings file: the repository URL has to be typed in
+      const pick = h('input', { type: 'checkbox', checked: !need, 'aria-label': `Restore ${x.name}` });
+      const repo = need ? h('input', { class: 'grow', placeholder: 'https://github.com/org/repo.git', value: x.repoUrl, 'aria-label': `Repository of ${x.name}`, oninput: () => { pick.checked = !!repo.value.trim(); } }) : null;
+      return { x, pick, repo, el: h('div', { class: 'row', style: { gap: '10px', alignItems: 'center', margin: '6px 0', flexWrap: 'wrap' } }, pick, h('b', {}, x.name), h('span', { class: 'muted mono' }, `${x.baseDir}/${x.name}${x.port ? ` · port ${x.port}` : ''}`), x.hasManifest ? h('span', { class: 'badge ok' }, 'settings found') : h('span', { class: 'badge warn' }, 'needs its repository URL'), repo) };
+    });
+    const go = h('button', { class: 'primary', cmd: 'panel: reads each app\u2019s settings file (.panel-app.json) and variables (shared/.env) from the server and adds the app here. Nothing on the server changes.' }, 'Restore selected');
+    go.onclick = act(go, async () => {
+      const items = rows.filter((x) => x.pick.checked).map((x) => ({ name: x.x.name, baseDir: x.x.baseDir, ...(x.repo ? { repoUrl: x.repo.value.trim() } : {}) }));
+      if (!items.length) return toast('Pick at least one app');
+      const res = await api('/api/apps/restore', { method: 'POST', body: { items } });
+      if (res.restored.length) toast(`Restored ${res.restored.map((x) => x.name).join(', ')}`);
+      const priv = res.restored.filter((x) => x.needsSecret).map((x) => x.name);
+      if (priv.length) toast(`${priv.join(', ')}: the access token or deploy key is not on the server. Open the app, then Settings, and enter it before the next deploy.`, true);
+      for (const s of res.skipped) toast(`${s.name}: ${s.reason}`, true);
+      await load(); loadFound();
+    });
+    foundBox.replaceChildren(h('div', { class: 'card', role: 'status' }, h('h2', { style: { margin: '0 0 4px' } }, `${r.found.length} app${r.found.length === 1 ? '' : 's'} found on this server`),
+      h('div', { class: 'muted', style: { fontSize: '12.5px', marginBottom: '6px' } }, 'These were deployed here before, but this panel does not know them yet (the panel keeps its settings in your browser). Restore them to manage them again; their settings and variables come from the server.'),
+      ...rows.map((x) => x.el), h('div', { class: 'actions' }, go)));
+  }
   // the Apps list comes first; the Laravel apps and the server setup are one tab away, and a warning strip only shows when tools are missing
   const strip = h('div', { role: 'status' }); // warning strips (missing tools, low memory) appear here only when something is wrong
   const pageTabs = tabs([
-    { id: 'apps', label: 'Apps', render: () => { poll(load, 8000); return box; } },
+    { id: 'apps', label: 'Apps', render: () => { poll(load, 8000); if (admin) loadFound(); return h('div', {}, foundBox, box); } },
     { id: 'laravel', label: 'Laravel apps', render: () => laravelCard((list) => pageTabs.setLabel('laravel', `Laravel apps (${list.length})`)) },
     { id: 'setup', label: 'Server setup', render: () => h('div', {}, readinessCard(refreshStrip), swapCard(refreshStrip)) },
   ], 'apps');

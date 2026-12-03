@@ -2679,6 +2679,7 @@ function addServerDialog() {
       state.server = r.server.id; try { localStorage.setItem('panel-server', r.server.id); } catch { /* ignore */ }
       toast(`Connected to ${r.server.name} (${r.info.os || 'Linux'}) as ${r.info.user}`);
       if (!r.info.sudo) toast('Note: passwordless sudo is not available for this user — service control and updates may be refused.', true);
+      api('/api/apps/discover').then((d) => { if (d.found.length) toast(`${d.found.length} app${d.found.length === 1 ? ' is' : 's are'} already deployed on this server. Open Deploy to restore ${d.found.length === 1 ? 'it' : 'them'}.`); }).catch(() => {});
       location.hash = '#/dashboard'; render();
     } catch (e) { showErr(e.message); }
   });
