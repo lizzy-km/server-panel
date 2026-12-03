@@ -59,6 +59,14 @@ function createApp(overrides = {}) {
   const auth = new Auth(store, { sessionHours: config.sessionHours, setupToken: config.setupToken });
   const vault = new Vault(config.dataDir, config.secret, { memory: config.stateless });
   if (config.stateless && config.adminUser && config.adminPassword && auth.needsSetup()) auth.createUser(config.adminUser, config.adminPassword, 'admin');
+  // No login: with everything kept in the browser the passphrase is the only gate. Every visitor gets a session of one built-in admin,
+  // but the loaded state belongs to a single session (see state.js), and managing the panel's own host is switched off.
+  config.loginless = config.stateless && !config.adminUser;
+  let openUser = null;
+  if (config.loginless) {
+    config.enableLocal = false;
+    openUser = auth.createUser('browser', require('crypto').randomBytes(24).toString('base64url') + 'aA1', 'admin');
+  }
   auth.vault = vault;
   const sha = (t) => require('crypto').createHash('sha256').update(String(t)).digest('hex');
   const servers = new ServerRegistry({ store, vault, config });
@@ -114,14 +122,23 @@ function createApp(overrides = {}) {
     try { if (fs.existsSync('/.dockerenv')) return { how: 'docker' }; } catch { /* ignore */ }
     return { how: 'terminal' };
   })();
-  route('GET', '/api/session', 'public', async (ctx) => ({
+  route('GET', '/api/session', 'public', async (ctx) => {
+    if (config.loginless && !ctx.user) {
+      auth.prune();
+      if (Object.keys(store.data.sessions).length > 500) throw httpError(429, 'Too many open sessions. Try again later.');
+      ctx.setCookie = auth.createSession(openUser.id);
+      ctx.user = openUser; ctx.token = ctx.setCookie;
+    }
+    return sessionInfo(ctx);
+  });
+  const sessionInfo = (ctx) => ({
     setupRequired: auth.needsSetup(),
     setupHelp: auth.needsSetup() ? runtimeHow : undefined,
     user: ctx.user ? auth.publicUser(ctx.user) : null,
-    features: { exec: config.enableExec, local: config.enableLocal, vault: vault.source, stateless: config.stateless },
+    features: { exec: config.enableExec, local: config.enableLocal, vault: vault.source, stateless: config.stateless, loginless: !!config.loginless },
     state: config.stateless ? { loaded: state.loaded, mine: !!ctx.token && state.isOwner(sha(ctx.token)) } : undefined,
     version: appVersion,
-  }));
+  });
 
   route('POST', '/api/setup', 'public', async (ctx) => {
     if (!auth.needsSetup()) throw httpError(403, 'Setup already completed');
@@ -1314,6 +1331,7 @@ function createApp(overrides = {}) {
         if (origin && new URL(origin).host !== req.headers.host) throw httpError(403, 'Cross-origin request blocked');
         if (req.headers['x-panel-request'] !== '1') throw httpError(403, 'Missing X-Panel-Request header');
       }
+      if (config.loginless && /^\/api\/(users|account|login|setup)/.test(url.pathname)) throw httpError(404, 'There are no accounts: this panel is protected by your browser passphrase');
       if (r.perm !== 'public' && !ctx.user) throw httpError(401, 'Authentication required');
       if (r.perm === 'admin' && ctx.user.role !== 'admin') throw httpError(403, 'Administrator access required');
       if (config.stateless && ctx.token) {
@@ -1347,6 +1365,17 @@ function createApp(overrides = {}) {
 }
 
 function main() {
+  {
+    const cfg = loadConfig();
+    const stateless = !/^(0|false|no|off)$/i.test(process.env.PANEL_STATELESS || '');
+    const loopback = ['127.0.0.1', 'localhost', '::1'].includes(cfg.host);
+    if (stateless && !cfg.adminUser && !loopback && !/^(1|true|yes|on)$/i.test(process.env.PANEL_ALLOW_OPEN || '')) {
+      console.error(`Refusing to listen on ${cfg.host} without a login: anyone who can reach this port could use the panel to connect to your servers.
+Either keep PANEL_HOST=127.0.0.1 (and put an authenticating HTTPS reverse proxy in front), set PANEL_ADMIN_USER and PANEL_ADMIN_PASSWORD to require a login,
+or set PANEL_ALLOW_OPEN=true if the network already restricts who can reach it.`);
+      process.exit(1);
+    }
+  }
   // the command-line panel is stateless unless PANEL_STATELESS=false
   const app = createApp({ stateless: !/^(0|false|no|off)$/i.test(process.env.PANEL_STATELESS || '') });
   app.main = true;
