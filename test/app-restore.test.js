@@ -83,3 +83,16 @@ test('an app deployed by an older panel (no settings file) needs its repository 
   assert.equal(r.json.restored.length, 1, r.raw); assert.equal(r.json.restored[0].fromManifest, false);
   assert.equal((await st.call('GET', '/api/apps')).json.apps[0].port, port, 'the port is read from the service unit');
 });
+
+test('a settings file naming an unknown framework (typo, old id) is restored with the closest one', { skip }, async () => {
+  st.app.store.data.apps = [];
+  const file = path.join(st.target.dirs.apps, 'web', '.panel-app.json');
+  const m = { v: 1, name: 'web', repoUrl: 'file://' + repo.dir, branch: 'main', framework: 'ststic', baseDir: st.target.dirs.apps };
+  fs.writeFileSync(file, JSON.stringify(m));
+  const r = (await st.call('POST', '/api/apps/sync', {})).json;
+  assert.equal(r.restored.length, 1, JSON.stringify(r));
+  assert.equal(r.restored[0].frameworkFixed, 'ststic → static-spa');
+  assert.equal((await st.call('GET', '/api/apps')).json.apps[0].framework, 'static-spa');
+  st.app.store.data.apps = []; fs.writeFileSync(file, JSON.stringify({ ...m, framework: 'static' }));
+  assert.equal((await st.call('POST', '/api/apps/sync', {})).json.restored[0].frameworkFixed, 'static → static-spa');
+});
