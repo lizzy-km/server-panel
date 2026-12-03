@@ -63,3 +63,25 @@ test('mergeSockets: IPv4 and IPv6 listeners of one program become one row; sensi
   assert.equal(rows[0].service, 'HTTP'); assert.equal(rows[3].service, 'DNS');
   assert.deepEqual(rows.map((r) => r.sensitive), [false, true, true, false], 'a database on the open internet is the thing to notice');
 });
+
+test('exposure: which public listeners the firewall lets through', () => {
+  const { exposure, firewallAllows } = require('../public/ports.js');
+  const ss = [
+    { proto: 'tcp', state: 'LISTEN', local: '0.0.0.0:22', process: 'sshd' }, { proto: 'tcp', state: 'LISTEN', local: '[::]:22', process: 'sshd' },
+    { proto: 'tcp', state: 'LISTEN', local: '0.0.0.0:443', process: 'nginx' }, { proto: 'tcp', state: 'LISTEN', local: '0.0.0.0:3306', process: 'mysqld' },
+    { proto: 'tcp', state: 'LISTEN', local: '0.0.0.0:8080', process: 'node' }, { proto: 'tcp', state: 'LISTEN', local: '127.0.0.1:5432', process: 'postgres' },
+    { proto: 'udp', state: 'UNCONN', local: '0.0.0.0:123', process: 'chronyd' },
+  ];
+  const fw = { running: true, services: ['ssh', 'https'], ports: ['8000-8100/tcp'] };
+  const by = Object.fromEntries(exposure(ss, fw).map((x) => [x.port, x]));
+  assert.deepEqual(Object.keys(by).sort((a, b) => a - b), ['22', '123', '443', '3306', '8080'], 'loopback listeners are not exposed; IPv4+IPv6 merge');
+  assert.equal(by[22].reach, 'open'); assert.equal(by[443].reach, 'open'); assert.equal(by[8080].reach, 'open', 'inside an opened range');
+  assert.equal(by[3306].reach, 'blocked'); assert.equal(by[123].reach, 'blocked');
+  assert.equal(exposure(ss, { running: false })[0].reach, 'unfiltered');
+  assert.equal(exposure(ss, null).length, 5);
+  assert.equal(exposure(ss, { running: true, services: ['ssh', 'mysql'], ports: [] }).find((x) => x.port === 3306).reach, 'open');
+  assert.equal(firewallAllows({ running: true, services: [], ports: ['53/udp'] }, 53, 'tcp'), false);
+  assert.equal(firewallAllows({ running: true, services: ['dns'], ports: [] }, 53, 'udp6'), true);
+  // risky and reachable first
+  assert.equal(exposure(ss, { running: true, services: ['ssh', 'https', 'mysql'], ports: [] })[0].port, 3306);
+});

@@ -152,6 +152,8 @@ Apps can be placed in `/var/www`, `/srv/apps` or any other folder when you creat
 
 Remember that on AWS the instance's Security Group is the first firewall: keep it in sync with what you open here.
 
+The **Firewall** tab also shows *What is reachable from outside*: every program listening on a public address, checked against the firewall rules (reachable / blocked / no firewall running), with database and remote-control ports called out. Opening such a port asks for confirmation first. A cloud firewall such as an AWS Security Group is not visible from the server; use Network → Test ports for that.
+
 ## nginx and frameworks
 
 The nginx configuration follows the app: its framework and the folder it lives in (`/var/www`, `/srv/apps`, anything). Next.js and Nuxt fingerprinted build files are cached for a year; React/Vue/Angular builds never cache `index.html`; Spring Boot and .NET get larger proxy buffers and forwarded-host headers; Laravel hides the PHP version; WordPress blocks PHP in uploads. For existing folders, **Check folder** looks inside and picks the right web root (Laravel's `public/`, a build's `dist/`, WordPress, plain PHP) and tells you if it is a Node app that needs a port instead. After saving, the panel warns if the nginx user cannot enter a parent folder (the usual cause of 403 errors).
