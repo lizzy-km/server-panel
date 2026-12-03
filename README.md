@@ -140,6 +140,8 @@ Requirements on the managed server: the SSH user needs **passwordless sudo** (de
 
 Apps can be placed in `/var/www`, `/srv/apps` or any other folder when you create them; a folder that already contains files the panel did not create is never deployed into.
 
+The Backups page lists databases and apps that are in no backup job (with a one-click *Back these up*), and the Databases page marks each database as backed up, failing or not backed up, with a *Back up…* shortcut.
+
 ## Security
 
 **Security** gives a checkup with one-click fixes: SSH settings, firewall, fail2ban, automatic security updates, risky accounts and the last 24 hours of failed logins.

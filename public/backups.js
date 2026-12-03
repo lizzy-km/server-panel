@@ -28,8 +28,11 @@ function pageBackups() {
   root.append(pageHeader('Backups', `Databases, app data and folders on ${(currentServer() || {}).name || 'this server'}`, h('button', { class: 'primary', cmd: 'panel: opens the form. Nothing runs until you save the job.', onclick: () => jobDialog(null, apps, data, load) }, 'New backup')), box);
 
   async function load() {
-    const [d, a] = await Promise.all([api('/api/backups'), api('/api/apps').catch(() => ({ apps: [] }))]);
+    const [d, a, dbList] = await Promise.all([api('/api/backups'), api('/api/apps').catch(() => ({ apps: [] })), backupDatabases()]);
     data = d; apps = a.apps;
+    const cov = backupCoverage(d.jobs, dbList, apps);
+    const uncovered = { dbs: cov.dbs.filter((x) => !x.jobs.length), apps: cov.apps.filter((x) => !x.jobs.length) };
+    const failing = d.jobs.filter((j) => j.last && j.last.status !== 'ok').length;
     // how long a scheduled job may go without a backup before it is called overdue
     const GRACE = { hourly: 3 * 3600e3, daily: 36 * 3600e3, weekly: 9 * 86400e3 };
     const issues = [];
@@ -46,7 +49,11 @@ function pageBackups() {
     }
     const lastAt = d.jobs.map((j) => (j.last ? runDate(j.last.run) : 0)).sort((x, y) => y - x)[0];
     const offsite = d.jobs.filter((j) => j.s3.enabled).length;
-    const strip = d.jobs.length ? h('div', { class: 'strip' }, h('span', { class: 'label' }, `${d.jobs.length} backup job${d.jobs.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `${lastAt ? `last backup ${ago(lastAt)}` : 'nothing backed up yet'} · ${offsite} of ${d.jobs.length} copied off the server${disk && disk.totalMb ? ` · backups use ${fmt.bytes(disk.usedMb * 1048576)}, ${fmt.bytes(disk.freeMb * 1048576)} free` : ''}`)) : null;
+    const strip = d.jobs.length ? h('div', { class: 'strip' + (failing ? ' warn' : '') }, h('span', { class: 'label' }, `${d.jobs.length} backup job${d.jobs.length === 1 ? '' : 's'}`), h('span', { class: 'muted' }, `${lastAt ? `last backup ${ago(lastAt)}` : 'nothing backed up yet'} · ${offsite} of ${d.jobs.length} copied off the server${disk && disk.totalMb ? ` · backups use ${fmt.bytes(disk.usedMb * 1048576)}, ${fmt.bytes(disk.freeMb * 1048576)} free` : ''}`), failing ? h('span', { class: 'badge bad' }, `${failing} failing`) : null) : null;
+    const gaps = uncovered.dbs.length + uncovered.apps.length;
+    const coverCard = gaps ? h('div', { class: 'alert warn' }, h('b', {}, `${gaps} thing${gaps === 1 ? ' is' : 's are'} not in any backup job`),
+      h('ul', { style: { margin: '6px 0', paddingLeft: '18px' } }, uncovered.dbs.map((x) => h('li', {}, `${x.engine === 'mysql' ? 'MariaDB' : 'PostgreSQL'} database ${x.name}`)), uncovered.apps.map((x) => h('li', {}, `Data of app ${x.name}`))),
+      h('button', { class: 'sm primary', cmd: 'panel: opens the new-job form with these ticked. Nothing runs until you save it.', onclick: () => jobDialog(null, apps, d, load, { dbs: uncovered.dbs, apps: uncovered.apps.map((x) => x.id) }) }, 'Back these up')) : null;
     const cards = d.jobs.map((j) => itemCard({
       title: j.name,
       badge: runBadge(j.last),
@@ -65,11 +72,14 @@ function pageBackups() {
         actionMenu([{ label: 'Delete job…', cls: 'danger', cmd: `systemctl disable --now panel-backup-${j.id}.timer\nrm /etc/systemd/system/panel-backup-${j.id}.{timer,service} /opt/panel-backups/${j.id}.sh\nrm -rf <backup folder>/${j.id}   # only if you choose to delete the files`, onclick: () => deleteJob(j, load) }]),
       ],
     }));
-    box.replaceChildren(strip, issues.length ? h('div', { class: 'alert' }, h('b', {}, issues.length === 1 ? 'One thing needs attention' : `${issues.length} things need attention`), h('ul', { style: { margin: '6px 0 0', paddingLeft: '18px' } }, issues.map((m) => h('li', {}, m)))) : null,
+    box.replaceChildren(strip, coverCard, issues.length ? h('div', { class: 'alert' }, h('b', {}, issues.length === 1 ? 'One thing needs attention' : `${issues.length} things need attention`), h('ul', { style: { margin: '6px 0 0', paddingLeft: '18px' } }, issues.map((m) => h('li', {}, m)))) : null,
       cards.length ? h('div', { class: 'items' }, cards) : h('div', { class: 'card empty' }, h('p', {}, 'No backup jobs yet.'), h('p', { class: 'muted' }, 'A job saves databases, app data and folders, keeps the newest few, and can run by itself on a schedule.'), h('button', { class: 'primary', onclick: () => jobDialog(null, apps, d, load) }, 'Create the first backup job')),
       h('p', { class: 'muted', style: { fontSize: '12.5px', marginTop: '14px' } }, `Backups are stored on the server in ${d.defaults.root} and scheduled with systemd timers on the server itself, so they keep running even when this panel is closed. Restoring a database replaces it after saving a safety copy; restoring files goes to a separate folder unless you choose to overwrite.`));
   }
-  load().catch(fail);
+  load().then(() => {
+    let pre = null; try { pre = JSON.parse(sessionStorage.getItem('backups.prefill') || 'null'); sessionStorage.removeItem('backups.prefill'); } catch { /* ignore */ }
+    if (pre && pre.engine && pre.name) jobDialog(null, apps, data, load, { dbs: [{ engine: pre.engine, name: pre.name }], apps: [] });
+  }).catch(fail);
   return root;
 }
 const runDate = (run) => new Date(`${run.slice(0, 4)}-${run.slice(4, 6)}-${run.slice(6, 8)}T${run.slice(8, 10)}:${run.slice(10, 12)}:${run.slice(12, 14)}`).getTime();
@@ -92,19 +102,27 @@ async function deleteJob(j, done) {
 }
 
 // ---------------------------------------------------------------- create / edit
-async function jobDialog(job, apps, data, done) {
+/** The non-system databases of every running engine on this server. */
+async function backupDatabases() {
+  const dbs = [];
+  try {
+    const st = await api('/api/db/status');
+    for (const e of st.engines) if (e.running) { const ov = await api(`/api/db/overview?engine=${e.engine}`); dbs.push(...ov.databases.filter((d) => !d.system).map((d) => ({ engine: e.engine, name: d.name }))); }
+  } catch { /* no database engine, or no permission */ }
+  return dbs;
+}
+
+/** prefill: { dbs: [{engine, name}], apps: [appId] } ticks those boxes in a new job. */
+async function jobDialog(job, apps, data, done, prefill) {
   const edit = !!job;
   const name = h('input', { value: edit ? job.name : '', disabled: edit, placeholder: 'nightly' });
   const err = h('div', { class: 'alert crit hidden', role: 'alert' });
   // what to back up
-  let dbs = [];
-  try {
-    const st = await api('/api/db/status');
-    for (const e of st.engines) if (e.running) { const ov = await api(`/api/db/overview?engine=${e.engine}`); dbs.push(...ov.databases.filter((d) => !d.system).map((d) => ({ engine: e.engine, name: d.name }))); }
-  } catch { dbs = []; }
+  const dbs = await backupDatabases();
   const has = (pred) => edit && job.sources.some(pred);
-  const dbBoxes = dbs.map((d) => ({ d, cb: h('input', { type: 'checkbox', checked: has((s) => s.type === 'db' && s.engine === d.engine && s.name === d.name) }) }));
-  const appBoxes = apps.map((a) => ({ a, cb: h('input', { type: 'checkbox', checked: has((s) => s.type === 'app' && s.appId === a.id) }) }));
+  const pre = prefill || { dbs: [], apps: [] };
+  const dbBoxes = dbs.map((d) => ({ d, cb: h('input', { type: 'checkbox', checked: has((s) => s.type === 'db' && s.engine === d.engine && s.name === d.name) || pre.dbs.some((x) => x.engine === d.engine && x.name === d.name) }) }));
+  const appBoxes = apps.map((a) => ({ a, cb: h('input', { type: 'checkbox', checked: has((s) => s.type === 'app' && s.appId === a.id) || pre.apps.includes(a.id) }) }));
   const folders = h('textarea', { rows: 3, placeholder: '/var/www/q-app/storage\n/etc/nginx', style: { width: '100%' } }, edit ? job.sources.filter((s) => s.type === 'path').map((s) => s.path).join('\n') : '');
   const excludes = h('input', { value: edit ? (job.excludes || []).join(', ') : 'node_modules, *.log', placeholder: 'node_modules, *.log' });
   const checks = (rows, label) => rows.map((r) => h('label', { class: 'row', style: { margin: '2px 0' } }, r.cb, label(r)));
