@@ -142,6 +142,11 @@ class DeployManager {
     if (!partial || has('baseDir')) {
       const b = String(input.baseDir || this.config.appsBaseDir).replace(/\/+$/, '');
       if (!/^\/[A-Za-z0-9._/-]{1,100}$/.test(b) || b.includes('..')) throw httpError(400, 'Apps directory must be an absolute path like /srv/apps');
+      if (/^\/(dev|proc|sys|run|boot|bin|sbin|lib|lib64|usr|etc)(\/|$)/.test(b)) {
+        throw httpError(400, /^\/dev\//.test(b)
+          ? `${b} is a disk device, not a folder. Use the folder where that disk is mounted (for example /mnt/data): run  lsblk -f  or  df -h  on the server and take the "Mounted on" column.`
+          : `Apps cannot live under ${b.split('/')[1] ? '/' + b.split('/')[1] : '/'}. Use a folder like /srv/apps, /var/www or /opt/sites.`);
+      }
       out.baseDir = b;
     }
     if (has('runAs')) {
