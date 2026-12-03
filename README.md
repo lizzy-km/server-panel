@@ -259,6 +259,35 @@ port-forward), or put it behind an ALB / nginx / Caddy with TLS and set `PANEL_S
 sudoers rules for `systemctl`, `journalctl` and `dnf`); `--with-cron` / `--with-docker` set those up there. It is off by default because the
 panel is meant to manage remote servers.
 
+### Update the panel automatically from Git
+
+`deploy/auto-update.sh` checks Git every few minutes and updates the panel when the branch has new commits. Run it from cron as root on the
+panel server, using the clone you installed from (the installer copies the code to `/opt/server-panel`, so re-running it is how an update lands):
+
+```bash
+sudo install -m 755 deploy/auto-update.sh /usr/local/bin/server-panel-update
+echo '*/5 * * * * root PANEL_APP_DIR=/home/ec2-user/server-panel PANEL_REINSTALL=1 /usr/local/bin/server-panel-update >> /var/log/server-panel-update.log 2>&1' | sudo tee /etc/cron.d/server-panel-update
+```
+
+`PANEL_APP_DIR` is your clone (it must be a git checkout with `origin` set). If instead the service runs straight from a clone
+(`WorkingDirectory` of the unit points at it), drop `PANEL_REINSTALL=1`: the script then just restarts the `server-panel` service.
+
+| Variable | Default | |
+|---|---|---|
+| `PANEL_APP_DIR` | `/opt/server-panel` | the git checkout to update |
+| `PANEL_UPDATE_BRANCH` | `main` | branch to follow |
+| `PANEL_REINSTALL` | `0` | `1` = re-run `deploy/install-al2023.sh` from the checkout instead of restarting the service |
+| `PANEL_SERVICE` | `server-panel` | systemd unit to restart |
+| `PANEL_HEALTH_URL` | `http://127.0.0.1:8080/api/session` | must answer after the restart (change it if you set `PANEL_PORT`) |
+| `PANEL_HEALTH_WAIT` | `30` | seconds to wait for it |
+| `PANEL_GIT_USER` | owner of the checkout | user that runs `git` |
+
+Each run does nothing when there are no new commits. It only fast-forwards, and stops with a message in the log when the checkout has local
+edits or has diverged from `origin`. After applying the update it waits for the panel to answer; if it does not, it goes back to the previous
+commit and applies that again. Updating restarts the panel: browser-held state is handed back automatically, but a running deploy log or terminal
+session is interrupted, so pick a branch you only push tested code to. There is no npm step: `node_modules/` is committed (see *Vendored dependencies*).
+Check the log with `tail /var/log/server-panel-update.log`.
+
 ## Run the panel in Docker
 
 ```bash
