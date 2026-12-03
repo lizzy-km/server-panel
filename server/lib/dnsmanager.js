@@ -34,12 +34,13 @@ class DnsManager {
   async add({ provider = 'cloudflare', name, token }, user) {
     const def = PROVIDERS[provider];
     if (!def) throw httpError(400, 'Unknown DNS provider');
-    const tok = String(token || '').trim();
+    const rawToken = String(token || '').trim();
+    const tok = String(this.vault.reveal(rawToken) || '').trim();
     if (!/^[A-Za-z0-9_-]{20,200}$/.test(tok)) throw httpError(400, 'That does not look like an API token. Create one in Cloudflare → My Profile → API Tokens and paste it here.');
     const p = def.create(tok, { fetch: this.config.dnsFetch, base: this.config.dnsApiBase });
     await p.verify();
     const zones = await p.zones();
-    const acc = { id: crypto.randomUUID(), provider, name: String(name || '').trim().slice(0, 60) || def.label, token: this.vault.encrypt(tok), created: new Date().toISOString(), createdBy: user };
+    const acc = { id: crypto.randomUUID(), provider, name: String(name || '').trim().slice(0, 60) || def.label, token: this.vault.seal(rawToken), created: new Date().toISOString(), createdBy: user };
     this.accounts.push(acc);
     this.store.save();
     return { account: this.publicAccount(acc), zones: zones.length };

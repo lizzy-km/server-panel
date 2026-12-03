@@ -192,3 +192,36 @@ test('removing the account forgets the token; changes are in the audit log witho
   for (const a of ['dns_account_add', 'dns_record_create', 'dns_subdomain', 'mail_rule', 'dns_account_remove']) assert.ok(log.includes(a), a);
   assert.ok(!log.includes(TOKEN));
 });
+
+test('a browser-held token: the panel stores only a reference, works while unlocked, and is locked after lock/logout', async () => {
+  const ref = 'bv:' + require('crypto').randomUUID();
+  // not registered yet: refused, nothing saved
+  const before = (await call(admin, 'GET', '/api/dns/accounts')).json.accounts.length;
+  const early = await call(admin, 'POST', '/api/dns/accounts', { provider: 'cloudflare', token: ref, name: 'browser' });
+  assert.equal(early.status, 409); assert.match(early.json.error, /locked/);
+  assert.equal((await call(viewer, 'POST', '/api/secrets', { id: ref, value: TOKEN })).status, 403);
+  assert.equal((await call(admin, 'POST', '/api/secrets', { id: 'nope', value: TOKEN })).status, 400);
+  assert.equal((await call(admin, 'POST', '/api/secrets', { id: ref, value: TOKEN })).status, 200);
+  const ok = await call(admin, 'POST', '/api/dns/accounts', { provider: 'cloudflare', token: ref, name: 'browser' });
+  assert.equal(ok.status, 200, ok.raw);
+  const id = ok.json.account.id;
+  assert.equal((await call(admin, 'GET', '/api/dns/accounts')).json.accounts.length, before + 1);
+  // on disk: the reference only, never the token
+  const disk = JSON.stringify(app.store.data);
+  assert.ok(disk.includes(ref)); assert.ok(!disk.includes(TOKEN));
+  const zonesOf = async () => (await call(admin, 'GET', '/api/dns/zones')).json.accounts.find((a) => a.account.id === id);
+  assert.equal((await zonesOf()).error, undefined);
+  // the panel can tell which references it still uses
+  const other = 'bv:' + require('crypto').randomUUID();
+  await call(admin, 'POST', '/api/secrets', { id: other, value: 'unused-secret-value' });
+  assert.deepEqual((await call(admin, 'POST', '/api/secrets/referenced', { ids: [ref, other] })).json.referenced, [ref]);
+  assert.equal(app.vault.held.has(other), false);
+  // lock: the account stays listed but cannot be used until the browser unlocks again
+  assert.equal((await call(admin, 'POST', '/api/servers/private/lock', {})).status, 200);
+  assert.match((await zonesOf()).error, /locked/);
+  await call(admin, 'POST', '/api/secrets', { items: [{ id: ref, value: TOKEN }] });
+  assert.equal((await zonesOf()).error, undefined);
+  // idle eviction
+  app.vault.sweepHeld(() => true, -1);
+  assert.match((await zonesOf()).error, /locked/);
+});

@@ -10,18 +10,19 @@ function dnsConnectDialog(done) {
   const token = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Paste the API token', 'aria-label': 'Cloudflare API token' });
   const name = h('input', { placeholder: 'Cloudflare', 'aria-label': 'Account name' });
   const err = h('div', { class: 'alert crit hidden', role: 'alert' });
-  const go = h('button', { class: 'primary', cmd: 'panel: checks the token with Cloudflare, then keeps it encrypted in the panel' }, 'Connect');
+  const tokOpt = secretOption('this token');
+  const go = h('button', { class: 'primary', cmd: 'panel: checks the token with Cloudflare, then keeps it encrypted (in this browser or on the panel)' }, 'Connect');
   const close = modal('Connect Cloudflare', h('div', {}, err,
     h('ol', { class: 'muted', style: { fontSize: '13px', paddingLeft: '18px', margin: '0 0 12px' } },
       h('li', {}, 'Open ', h('a', { href: 'https://dash.cloudflare.com/profile/api-tokens', target: '_blank', rel: 'noopener noreferrer' }, 'Cloudflare → My Profile → API Tokens ↗'), ' and press Create Token.'),
       h('li', {}, 'Use the “Edit zone DNS” template, choose the domains, and add the permissions ', h('b', {}, 'Zone · Email Routing Rules · Edit'), ' and ', h('b', {}, 'Account · Email Routing Addresses · Edit'), ' if you want mail forwarding.'),
       h('li', {}, 'Copy the token (shown once) and paste it below.')),
-    dnsField('API token', token, 'Kept encrypted in the panel, never shown again. Only DNS records and Email Routing are touched.'), dnsField('Name (optional)', name),
+    dnsField('API token', token, 'Never shown again. Only DNS records and Email Routing are touched.'), tokOpt.el, dnsField('Name (optional)', name),
     h('div', { class: 'actions' }, h('button', { onclick: () => close() }, 'Cancel'), go)), { wide: false });
   go.onclick = act(go, async () => {
     err.classList.add('hidden');
-    try { const r = await api('/api/dns/accounts', { method: 'POST', body: { provider: 'cloudflare', token: token.value, name: name.value } }); close(); toast(`Connected: ${r.zones} domain${r.zones === 1 ? '' : 's'} found`); done(); }
-    catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+    try { const tv = await tokOpt.wrap(token.value.trim()); const r = await api('/api/dns/accounts', { method: 'POST', body: { provider: 'cloudflare', token: tv, name: name.value } }); close(); toast(`Connected: ${r.zones} domain${r.zones === 1 ? '' : 's'} found`); done(); }
+    catch (e) { await tokOpt.discard(); err.textContent = e.message; err.classList.remove('hidden'); }
   });
 }
 

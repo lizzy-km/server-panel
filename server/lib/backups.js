@@ -23,6 +23,7 @@ const RUN_RE = /^\d{14}$/;
 const FILE_RE = /^[A-Za-z0-9._-]{1,120}$/;
 const EXCLUDE_RE = /^[A-Za-z0-9._*/-]{1,80}$/;
 const BUCKET_RE = /^[a-z0-9][a-z0-9.-]{2,62}$/;
+const { Vault } = require('./vault');
 const KEY_RE = /^[A-Za-z0-9/+=_-]{8,128}$/;
 const FORBIDDEN_PATHS = ['/', '/proc', '/sys', '/dev', '/run', '/boot', '/tmp'];
 
@@ -117,7 +118,7 @@ class BackupManager {
         if (endpoint && !/^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(endpoint)) throw httpError(400, 'S3 endpoint must be an https:// address (leave empty for AWS)');
         out.s3 = { bucket: String(s.bucket), prefix, region, endpoint, accessKey: String(s.accessKey || '') };
         if (out.s3.accessKey && !KEY_RE.test(out.s3.accessKey)) throw httpError(400, 'S3 access key looks wrong');
-        if (s.secretKey && !KEY_RE.test(String(s.secretKey))) throw httpError(400, 'S3 secret key looks wrong');
+        if (s.secretKey && !Vault.isRef(String(s.secretKey)) && !KEY_RE.test(String(s.secretKey))) throw httpError(400, 'S3 secret key looks wrong');
         out._s3secret = s.secretKey ? String(s.secretKey) : null;
       }
     }
@@ -135,7 +136,7 @@ class BackupManager {
   async create(serverId, input, user) {
     const v = this.clean(input, { serverId });
     const job = { id: crypto.randomBytes(6).toString('hex'), serverId, ...v, created: new Date().toISOString(), createdBy: user, installed: false };
-    if (job.s3) { if (!input.s3.secretKey || !job.s3.accessKey) throw httpError(400, 'Enter the S3 access key and secret key'); job.s3SecretEnc = this.vault.encrypt(String(input.s3.secretKey)); }
+    if (job.s3) { if (!input.s3.secretKey || !job.s3.accessKey) throw httpError(400, 'Enter the S3 access key and secret key'); job.s3SecretEnc = this.vault.seal(String(input.s3.secretKey)); }
     delete job._s3secret;
     this.jobs.push(job);
     try { await this.install(job); } catch (e) { this.jobs.splice(this.jobs.indexOf(job), 1); throw e; }
@@ -151,7 +152,7 @@ class BackupManager {
     const before = structuredClone(job);
     Object.assign(job, v);
     if (v.s3 === null) job.s3SecretEnc = null;
-    if (v.s3 && secret) job.s3SecretEnc = this.vault.encrypt(secret);
+    if (v.s3 && secret) job.s3SecretEnc = this.vault.seal(secret);
     if (job.s3 && !job.s3SecretEnc) { Object.assign(job, before); throw httpError(400, 'Enter the S3 secret key'); }
     try { await this.install(job); } catch (e) { Object.assign(job, before); throw e; }
     this.store.save();

@@ -139,9 +139,10 @@ async function jobDialog(job, apps, data, done, prefill) {
   const s3on = h('input', { type: 'checkbox', checked: edit && job.s3.enabled });
   const s3 = { bucket: h('input', { value: (edit && job.s3.bucket) || '', placeholder: 'my-backups' }), prefix: h('input', { value: (edit && job.s3.prefix) || '', placeholder: 'production' }), region: h('input', { value: (edit && job.s3.region) || 'us-east-1' }), endpoint: h('input', { value: (edit && job.s3.endpoint) || '', placeholder: 'only for non-AWS storage (https://…)' }), accessKey: h('input', { value: (edit && job.s3.accessKey) || '', autocomplete: 'off' }), secretKey: h('input', { type: 'password', autocomplete: 'new-password', placeholder: edit && job.s3.hasSecret ? 'unchanged (type to replace)' : '' }) };
   const field = (l, el, hint) => h('div', { class: 'field' }, h('label', {}, l), el, hint ? h('div', { class: 'muted', style: { fontSize: '12px' } }, hint) : null);
+  const s3Opt = secretOption('this secret key');
   const awsNote = h('div', { class: 'alert warn' }, data.s3.installed ? `AWS CLI found (${data.s3.version}).` : 'The AWS CLI is not installed on this server. ', data.s3.installed ? null : h('button', { class: 'sm', onclick: async () => { try { const r = await api('/api/provision/install', { method: 'POST', body: { tools: ['awscli'] } }); logModal('Installing the AWS CLI', { url: `/api/jobs/log?id=${r.id}` }); } catch (e) { fail(e); } } }, 'Install AWS CLI'));
   const s3box = h('div', { class: 'hidden' }, awsNote, h('div', { class: 'grid2' }, field('Bucket', s3.bucket), field('Folder in the bucket (optional)', s3.prefix)), h('div', { class: 'grid2' }, field('Region', s3.region), field('Custom endpoint (optional)', s3.endpoint)),
-    h('div', { class: 'grid2' }, field('Access key ID', s3.accessKey), field('Secret access key', s3.secretKey, 'Stored encrypted. Use a key that can only write to this bucket.')));
+    h('div', { class: 'grid2' }, field('Access key ID', s3.accessKey), field('Secret access key', s3.secretKey, 'Use a key that can only write to this bucket.')), s3Opt.el);
   s3on.onchange = () => s3box.classList.toggle('hidden', !s3on.checked); s3box.classList.toggle('hidden', !s3on.checked);
 
   const go = h('button', { class: 'primary', cmd: 'tee /opt/panel-backups/<id>.sh   # the backup script (mode 700)\ntee /etc/systemd/system/panel-backup-<id>.{service,timer}   # the schedule\nsystemctl daemon-reload; systemctl enable --now panel-backup-<id>.timer' }, edit ? 'Save' : 'Create backup job');
@@ -158,9 +159,10 @@ async function jobDialog(job, apps, data, done, prefill) {
       s3: s3on.checked ? { enabled: true, bucket: s3.bucket.value.trim(), prefix: s3.prefix.value.trim(), region: s3.region.value.trim(), endpoint: s3.endpoint.value.trim(), accessKey: s3.accessKey.value.trim(), secretKey: s3.secretKey.value.trim() || undefined } : { enabled: false },
     };
     try {
+      if (body.s3 && body.s3.secretKey) body.s3.secretKey = await s3Opt.wrap(body.s3.secretKey);
       if (edit) { body.id = job.id; delete body.name; await api('/api/backups/update', { method: 'POST', body }); } else await api('/api/backups', { method: 'POST', body });
       close(); toast(edit ? 'Saved' : 'Backup job created'); done();
-    } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+    } catch (e) { await s3Opt.discard(); err.textContent = e.message; err.classList.remove('hidden'); }
   });
   const close = modal(edit ? `Edit ${job.name}` : 'New backup job', h('div', {}, err,
     field('Name', name),

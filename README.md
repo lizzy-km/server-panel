@@ -82,6 +82,14 @@ When you add a server you choose **where to keep it**:
   recovered (add the servers again).
 - **On the panel (shared)** – the previous behaviour: stored encrypted on the panel and visible to every admin and browser.
 
+**Tokens and passwords too.** The same vault can hold the secrets you type into the panel: the Cloudflare/DNS API token, a remembered
+registry login, a Git access token or deploy key, a MySQL connection password and an S3 secret key. Each of those forms has a
+"Keep … only in this browser" option (on by default where the browser allows it). The panel then stores only a reference
+(`bv:<id>`) in `panel.json`; the value stays in your encrypted vault and is held by the panel in memory while the vault is unlocked.
+While it is locked, the thing that needs it (a DNS account, a deploy, a database connection) reports "locked" instead of working.
+Backup jobs copy their S3 key to the server's own root-only environment file when the job is saved, so scheduled backups keep running
+while the vault is locked. Panel **login** passwords are not part of this: the panel has to check them itself.
+
 Needs a secure page (HTTPS or `localhost`) because browsers only offer Web Crypto there; on plain HTTP the option is disabled.
 Limits: app webhooks and scheduled backups for a browser-only server only work while it is unlocked, and other admins cannot see or use it.
 
