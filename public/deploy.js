@@ -92,16 +92,18 @@ function locationField(baseDir, nameInput) {
   const sel = h('select', {}, PLACES.map(([p, what]) => h('option', { value: p }, `${p} — ${what}`)), h('option', { value: '' }, 'Another folder…'));
   const custom = h('input', { placeholder: '/opt/sites', class: 'hidden' });
   const preview = h('div', { class: 'muted', style: { fontSize: '12px' } });
+  const hint = h('div', { class: 'muted hidden', style: { fontSize: '12px' } }, 'Use a folder, not a disk device. For an attached disk use the folder it is mounted on (run  df -h  on the server: the “Mounted on” column, e.g. /mnt/data).');
   let last = ''; try { last = localStorage.getItem('app.baseDir') || ''; } catch { /* ignore */ }
   sel.value = known.includes(last) ? last : '/var/www';
   const sync = () => {
     custom.classList.toggle('hidden', sel.value !== '');
     baseDir.value = (sel.value || custom.value.trim() || '/var/www').replace(/\/+$/, '');
+    hint.classList.toggle('hidden', sel.value !== '');
     preview.textContent = `The app will be created in ${baseDir.value}/${nameInput.value.trim() || '<name>'}`;
     try { if (known.includes(sel.value)) localStorage.setItem('app.baseDir', sel.value); } catch { /* ignore */ }
   };
   sel.onchange = sync; custom.oninput = sync; nameInput.addEventListener('input', sync); sync();
-  return h('div', { class: 'field' }, h('label', {}, 'Location on the server'), sel, custom, preview);
+  return h('div', { class: 'field' }, h('label', {}, 'Location on the server'), sel, custom, hint, preview);
 }
 
 function logModal(title, { url, onDone }) {
