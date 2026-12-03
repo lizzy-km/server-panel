@@ -69,6 +69,22 @@ connections are instant. The Argon2 code is verified against the RFC 9106 test v
 (monitoring, process list, service list, files you own). Optional: `cronie` (Cron page), Docker, `dnf-utils` (reboot notice).
 Servers reachable only through SSM Session Manager (no SSH port at all) are **not** supported.
 
+### Where a server is kept: panel or this browser
+
+When you add a server you choose **where to keep it**:
+
+- **Only in this browser (default)** – the connection details and SSH key are saved in this browser's `localStorage`, encrypted with a
+  passphrase you choose (PBKDF2-SHA256, 310,000 rounds, then AES-256-GCM, done by the browser's Web Crypto). The passphrase is never stored
+  or sent. The panel receives the server only after you unlock the vault, keeps it **in memory** while your login session lasts, and never
+  writes it to disk (not to `panel.json`, not to the vault key file). Another browser, device or user starts with an empty list.
+  Sign-out, **Lock browser servers**, a panel restart, or `PANEL_PRIVATE_SERVER_IDLE_MINUTES` (default 240) without use drops it from the
+  panel; you unlock again to bring it back. Clearing the browser's site data deletes the servers, and a forgotten passphrase cannot be
+  recovered (add the servers again).
+- **On the panel (shared)** – the previous behaviour: stored encrypted on the panel and visible to every admin and browser.
+
+Needs a secure page (HTTPS or `localhost`) because browsers only offer Web Crypto there; on plain HTTP the option is disabled.
+Limits: app webhooks and scheduled backups for a browser-only server only work while it is unlocked, and other admins cannot see or use it.
+
 ## Deploying apps (any framework)
 
 **New app → paste the Git repository → Detect framework** (or pick one from the list). The panel fills in the build, start, serving and health settings.
@@ -245,6 +261,7 @@ From inside a container, reach servers by their normal IP/hostname; use `host.do
 | `PANEL_SECURE_COOKIES` | `false` | Set `true` behind HTTPS |
 | `PANEL_PUBLIC_URL` | *(request host)* | Base URL shown for webhook URLs (set behind a reverse proxy) |
 | `PANEL_SESSION_HOURS` | `12` | Session lifetime |
+| `PANEL_PRIVATE_SERVER_IDLE_MINUTES` | `240` | Minutes without use before a browser-only server is dropped from the panel's memory |
 | `PANEL_MAX_UPLOAD_MB` | `200` | Upload limit |
 | `PANEL_SAMPLE_MS` / `PANEL_HISTORY` | `3000` / `200` | Metrics interval / points kept (sampling only runs while someone is viewing a server) |
 

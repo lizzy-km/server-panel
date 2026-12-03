@@ -52,6 +52,7 @@ function createApp(overrides = {}) {
   const vault = new Vault(config.dataDir, config.secret);
   auth.vault = vault;
   const servers = new ServerRegistry({ store, vault, config });
+  servers.sessionAlive = (h) => { const s = store.data.sessions[h]; return !!s && s.expires > Date.now(); };
   const deploy = new DeployManager({ store, vault, servers, config });
   const domains = new DomainManager({ store, servers, deploy, config });
   const dnsm = new DnsManager({ store, vault, domains, config });
@@ -138,6 +139,7 @@ function createApp(overrides = {}) {
   });
 
   route('POST', '/api/logout', 'user', async (ctx) => {
+    if (ctx.token) servers.dropOwner(require('crypto').createHash('sha256').update(String(ctx.token)).digest('hex'));
     auth.destroySession(ctx.token);
     ctx.clearCookie = true;
     note(ctx, 'logout');
@@ -183,7 +185,33 @@ function createApp(overrides = {}) {
   });
 
   // --- managed servers ---
-  route('GET', '/api/servers', 'user', async () => ({ servers: servers.list() }));
+  const sha = (t) => require('crypto').createHash('sha256').update(String(t)).digest('hex');
+  const ownerOf = (ctx) => sha(ctx.token);
+  route('GET', '/api/servers', 'user', async (ctx) => ({ servers: servers.list(ownerOf(ctx)) }));
+
+  // Browser-only servers: the browser keeps them encrypted in localStorage and registers them here (memory only) once unlocked.
+  route('POST', '/api/servers/private', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req, 256 * 1024);
+    const r = await servers.registerPrivate(ownerOf(ctx), b);
+    note(ctx, 'server_unlock', `${r.server.name} (${r.server.username}@${r.server.host}:${r.server.port}, browser-only, key ${r.server.keyFingerprint})`);
+    return r;
+  });
+  route('POST', '/api/servers/private/test', 'admin', async (ctx) => {
+    const b = await readJson(ctx.req, 256 * 1024);
+    return servers.testPrivate(b);
+  });
+  route('POST', '/api/servers/private/lock', 'user', async (ctx) => {
+    servers.dropOwner(ownerOf(ctx));
+    return { ok: true };
+  });
+  route('DELETE', '/api/servers/private', 'admin', async (ctx) => {
+    const id = q(ctx, 'id');
+    const rec = servers.removePrivate(ownerOf(ctx), id);
+    deploy.forgetServer(id);
+    if (store.data.filePins && store.data.filePins[id]) { delete store.data.filePins[id]; store.save(); }
+    note(ctx, 'server_remove', `${rec.name} (browser-only)`);
+    return { ok: true };
+  });
 
   route('POST', '/api/servers/probe', 'admin', async (ctx) => {
     const b = await readJson(ctx.req);
@@ -216,7 +244,7 @@ function createApp(overrides = {}) {
 
   route('POST', '/api/servers/test', 'admin', async (ctx) => {
     const b = await readJson(ctx.req);
-    return servers.test(String(b.id || ''));
+    return servers.test(String(b.id || ''), ownerOf(ctx));
   });
 
   // --- overview / metrics (per server) ---
@@ -1237,7 +1265,7 @@ function createApp(overrides = {}) {
       }
       if (r.perm !== 'public' && !ctx.user) throw httpError(401, 'Authentication required');
       if (r.perm === 'admin' && ctx.user.role !== 'admin') throw httpError(403, 'Administrator access required');
-      if (r.scoped) ctx.srv = servers.entry(url.searchParams.get('server'));
+      if (r.scoped) ctx.srv = servers.entry(url.searchParams.get('server'), ctx.token ? sha(ctx.token) : '');
 
       const result = await r.handler(ctx);
       if (res.headersSent) return undefined; // streamed (download)
