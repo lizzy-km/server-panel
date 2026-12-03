@@ -24,7 +24,11 @@ function envShellText(vars) {
 
 function startScript(app, cfg, appDir) {
   const path = app.extraPath ? `export PATH=${shq(app.extraPath)}:"$PATH"\n` : '';
-  return `#!/bin/bash\n# Managed by Server Panel\n${path}cd ${shq(appDir + '/current')} || exit 1\nexec bash -c ${shq(cfg.start || 'npm start')}\n`;
+  // A Node server's heap grows until the machine is full: on a small server cap it (half the RAM, 256 MB to 1.5 GB) so V8 collects earlier,
+  // unless the app sets NODE_OPTIONS itself or the server has plenty of memory.
+  const nodeLike = (cfg.tools || []).includes('node') || /\b(node|npm|npx|yarn|pnpm|next)\b/.test(cfg.start || 'npm start');
+  const heap = nodeLike ? `if [ -z "$NODE_OPTIONS" ]; then MEM=$(( $(grep -m1 MemTotal /proc/meminfo | tr -dc 0-9) / 1024 )); if [ "$MEM" -gt 0 ] && [ "$MEM" -lt 4000 ]; then H=$(( MEM / 2 )); [ "$H" -lt 256 ] && H=256; [ "$H" -gt 1536 ] && H=1536; export NODE_OPTIONS="--max-old-space-size=$H"; fi; fi\n` : '';
+  return `#!/bin/bash\n# Managed by Server Panel\n${path}${heap}cd ${shq(appDir + '/current')} || exit 1\nexec bash -c ${shq(cfg.start || 'npm start')}\n`;
 }
 
 function unitText(app, appDir, user) {
