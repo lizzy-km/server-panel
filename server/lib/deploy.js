@@ -178,7 +178,7 @@ class DeployManager {
 
   list(serverId, opts) { return this.apps.filter((a) => a.serverId === serverId).map((a) => this.publicApp(a, opts)); }
 
-  create(serverId, input, user) {
+  create(serverId, input, user, { restoring = false } = {}) {
     const v = this.clean(input, { serverId });
     if (this.apps.some((a) => a.serverId === serverId && a.name === v.name)) throw httpError(409, 'An app with that name already exists on this server');
     const app = {
@@ -188,7 +188,7 @@ class DeployManager {
       envEnc: null, secretEnc: null, webhookEnabled: false, webhookEnc: null,
       created: new Date().toISOString(), createdBy: user,
     };
-    if (v.authType !== 'none') {
+    if (v.authType !== 'none' && !(restoring && !input.gitSecret)) {
       if (!input.gitSecret) throw httpError(400, v.authType === 'token' ? 'An access token is required' : 'A deploy key (private key) is required');
       app.secretEnc = this.vault.seal(String(input.gitSecret));
     }
@@ -324,6 +324,77 @@ class DeployManager {
     return rec;
   }
 
+  // ------------------------------------------------------------------ keep the app's settings on the server too
+  // The panel itself remembers nothing (the browser does), so every successful deploy and every saved change leaves a copy of the
+  // app's settings, without any secret, next to the app. That is what lets a re-added server get its apps back.
+
+  manifestOf(app) {
+    const keep = ['name', 'repoUrl', 'branch', 'framework', 'outputDir', 'sharedPaths', 'releaseCmd', 'afterCmd', 'healthHost', 'authType', 'tokenUser', 'installCmd', 'buildCmd', 'startCmd', 'port', 'healthPath', 'healthTimeout', 'healthStrict', 'keepReleases', 'baseDir', 'runAs', 'extraPath', 'spa'];
+    const m = { v: 1, savedAt: new Date().toISOString() };
+    for (const k of keep) if (app[k] !== undefined && app[k] !== null && app[k] !== '') m[k] = app[k];
+    return m;
+  }
+
+  async writeManifest(app) {
+    try {
+      const host = this.hostFor(app);
+      const file = `${this.appDir(app)}/.panel-app.json`;
+      await host.run('bash', ['-c', 'f=$1; if [ -w "$(dirname "$f")" ]; then cat > "$f"; else sudo -n tee "$f" >/dev/null; fi; chmod 644 "$f" 2>/dev/null || sudo -n chmod 644 "$f" 2>/dev/null; true', '_', file], { timeout: 20000, stdin: JSON.stringify(this.manifestOf(app), null, 2) + '\n' });
+    } catch { /* best effort: the app works without it */ }
+  }
+
+  /** Apps found on the server (a folder with releases/) with what we could learn about them, and whether the panel already has them. */
+  async discover(serverId, baseDirs) {
+    const host = this.servers.entry(serverId).host;
+    const dirs = [...new Set([this.config.appsBaseDir, ...(baseDirs || []), ...this.apps.filter((a) => a.serverId === serverId).map((a) => a.baseDir)].filter((x) => /^\/[A-Za-z0-9._/-]{1,200}$/.test(x || '')))];
+    const out = [];
+    for (const base of dirs) {
+      const r = await host.run('bash', ['-c', `BASE=$1; UD=$2
+for d in "$BASE"/*/; do d=\${d%/}; [ -d "$d/releases" ] || continue; n=$(basename "$d")
+  mf=0; [ -f "$d/.panel-app.json" ] && mf=1
+  port=""; hu=0; u="$UD/panel-app-$n.service"; if [ -f "$u" ]; then hu=1; port=$(grep -o 'PORT=[0-9]*' "$u" | head -1 | cut -d= -f2); fi
+  repo=""; br=""; if [ -d "$d/current" ]; then repo=$(git -C "$d/current" remote get-url origin 2>/dev/null | head -1); br=$(git -C "$d/current" rev-parse --abbrev-ref HEAD 2>/dev/null | head -1); fi
+  printf 'APP|%s|%s|%s|%s|%s|%s\n' "$n" "$mf" "$hu" "$port" "$repo" "$br"
+done; true`, '_', base, this.config.unitDir], { timeout: 30000, stdin: '' });
+      for (const line of (r.stdout || '').split('\n')) {
+        const [tag, name, mf, hu, port, repo, br] = line.split('|');
+        if (tag !== 'APP' || !/^[a-z][a-z0-9-]{1,31}$/.test(name || '')) continue;
+        out.push({ name, baseDir: base, hasManifest: mf === '1', hasUnit: hu === '1', port: Number(port) || null, repoUrl: repo || '', branch: br && br !== 'HEAD' ? br : '', known: this.apps.some((a) => a.serverId === serverId && a.name === name) });
+      }
+    }
+    return out;
+  }
+
+  /** Bring found apps back into the panel from their manifest (or, for apps deployed by an older panel, from what the server shows). */
+  async restore(serverId, items, user) {
+    const host = this.servers.entry(serverId).host;
+    const found = await this.discover(serverId, (items || []).map((i) => i.baseDir));
+    const restored = []; const skipped = [];
+    for (const it of items || []) {
+      const f = found.find((x) => x.name === it.name && x.baseDir === it.baseDir);
+      if (!f) { skipped.push({ name: it.name, reason: 'Not found on the server' }); continue; }
+      if (f.known) { skipped.push({ name: f.name, reason: 'Already in the panel' }); continue; }
+      try {
+        const dir = `${f.baseDir}/${f.name}`;
+        const r = await host.run('bash', ['-c', 'cat "$1/.panel-app.json" 2>/dev/null; echo "@@ENV"; cat "$1/shared/.env" 2>/dev/null; true', '_', dir], { timeout: 20000, stdin: '' });
+        const [mfText, envText = ''] = (r.stdout || '').split('\n@@ENV\n');
+        let m = null; try { m = JSON.parse(mfText); } catch { /* none or damaged */ }
+        const input = m && typeof m === 'object' ? { ...m, name: f.name, baseDir: f.baseDir }
+          : { name: f.name, baseDir: f.baseDir, repoUrl: String(it.repoUrl || f.repoUrl || '').trim(), branch: String(it.branch || f.branch || 'main').trim(), framework: f.hasUnit ? 'node' : 'static', port: f.port || undefined, authType: /^(git@|ssh:)/.test(String(it.repoUrl || f.repoUrl || '')) ? 'key' : 'none' };
+        if (!input.repoUrl) throw httpError(400, 'This app was deployed by an older panel and left no settings file: enter its repository URL to restore it');
+        const app = this.create(serverId, input, user, { restoring: true });
+        const vars = {};
+        for (const line of envText.split('\n')) {
+          const mm = /^([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"$/.exec(line);
+          if (mm) vars[mm[1]] = mm[2].replace(/\\(n|"|\\)/g, (_, c) => (c === 'n' ? '\n' : c));
+        }
+        for (const [k, v] of Object.entries(vars)) { try { this.setEnv(app.id, { [k]: v }); } catch { /* reserved or invalid: leave it on the server */ } }
+        restored.push({ name: app.name, needsSecret: app.authType !== 'none', fromManifest: !!m });
+      } catch (e) { skipped.push({ name: f.name, reason: e.message }); }
+    }
+    return { restored, skipped };
+  }
+
   async finish(rec, r) {
     const st = r.markers.STATE;
     let status = st === 'ok' ? 'success' : st === 'rolled_back' ? 'rolled_back' : 'failed';
@@ -337,6 +408,7 @@ class DeployManager {
       if (app) {
         const moved = P.resolve(app).mode === 'service' && app.livePort !== undefined && app.livePort !== app.port;
         app.livePort = app.port;
+        await this.writeManifest(app);
         if (moved && this.onPortChanged) {
           try { await this.onPortChanged(app); this.runner.append(rec.id, `\n==> Domains repointed to port ${app.port}\n`); } catch (e) { this.runner.append(rec.id, `\n!! Could not repoint domains to port ${app.port}: ${e.message}\n`); }
         }

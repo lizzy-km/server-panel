@@ -146,6 +146,16 @@ Health check: services over HTTP on their port (any answer below 500 by default,
 
 **Webhook auto-deploy:** enable it on the app page to get a URL + secret. GitHub (push event, `application/json`, HMAC-SHA256 signature) or any CI triggers a deploy of the app's branch; other branches/events are ignored, calls are rate-limited, rotating the secret invalidates the old one. The panel must be reachable from the internet at that URL (set `PANEL_PUBLIC_URL` behind a reverse proxy and expose only `/api/hooks/`).
 
+### Apps already on the server come back when you re-add it
+
+The panel keeps its settings in your browser, so a new browser, cleared site data or a re-added server starts with an empty list. Every
+successful deploy and every saved change therefore leaves a copy of the app's settings (never a secret) next to the app, in
+`<apps folder>/<name>/.panel-app.json`. On the Deploy page the panel looks for app folders on the server (and shows a notice after you
+add a server), and **Restore selected** brings them back with their settings and environment variables (read from `shared/.env`).
+Private repositories need their access token or deploy key entered again (they are never stored on the server). Apps deployed by an older
+panel have no settings file yet: type their repository URL once and the port is read from the service unit; the next deploy writes the file.
+Laravel apps and nginx sites you adopted are added again with the same *Add an existing app* / *Adopt* buttons.
+
 ### Already running something? Adopt it as it is
 
 - **Existing nginx sites:** *Domains* lists hand-written nginx files it finds and offers **Add to panel**. The file is kept byte for byte (same name, same content): you get DNS and HTTPS checks, certificate status and a validated editor. Nothing is rewritten or duplicated; removing it from the panel leaves the file alone unless you ask to delete it.
