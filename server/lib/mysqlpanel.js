@@ -82,7 +82,12 @@ class MysqlPanel {
     const o = { host: rec.host, port: rec.port, user: rec.user, password, database: rec.database || undefined, tls: rec.tls, timeoutMs: 15000, queryTimeoutMs: 120000 };
     if (rec.via) {
       const host = this.servers.entry(rec.via).host;
-      if (host.kind === 'local') { /* the panel's own computer: connect directly */ } else o.stream = await host.forward(rec.host, rec.port);
+      if (host.kind === 'local') { /* the panel's own computer: connect directly */ } else {
+        try { o.stream = await host.forward(rec.host, rec.port); } catch (e) {
+          if (/refused/i.test(e.message || '') && /^(127\.0\.0\.1|localhost)$/.test(rec.host)) e.message += `\nNothing is listening on ${rec.host}:${rec.port} on ${host.name}. If the database is on your own computer, the reverse tunnel is not running (or ended on another server): run the ssh -R command from the MySQL page on your computer and keep it open. If the database is on ${host.name} itself, check that MySQL is running and listening on that port.`;
+          throw e;
+        }
+      }
     }
     const conn = new MysqlConnection(o);
     try { await conn.connect(); } catch (e) { conn.close(); throw wrap(e); }
