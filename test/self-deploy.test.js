@@ -48,7 +48,7 @@ after(() => {
 const deployAndWait = async () => { const r = await st.call('POST', '/api/apps/deploy', { id: appId }); assert.equal(r.status, 200, r.raw); return waitDeploy(st, r.json.deploy.id); };
 
 test('the Server Panel project deploys itself with the default Node settings and answers on the assigned port', { skip, timeout: 300000 }, async () => {
-  const c = await st.call('POST', '/api/apps', { name: 'panel', repoUrl: 'file://' + repoDir, branch: 'main', port, healthTimeout: 40, framework: 'node' });
+  const c = await st.call('POST', '/api/apps', { name: 'panel', repoUrl: 'file://' + repoDir, branch: 'main', port, healthTimeout: 40, framework: 'node', env: { PANEL_STATELESS: 'false' } }); // the data-folder mode (stateless is the command-line default)
   assert.equal(c.status, 200, c.raw); appId = c.json.app.id;
   const { deploy, log } = await deployAndWait();
   assert.equal(deploy.status, 'success', log);
