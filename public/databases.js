@@ -42,56 +42,70 @@ function pageDatabases() {
   }
 
   async function loadOverview(box, e) {
-    const ov = await api(`/api/db/overview?engine=${engine}`);
+    const [ov, bk] = await Promise.all([api(`/api/db/overview?engine=${engine}`), api('/api/backups').catch(() => null)]);
+    let showSystem = false;
+    const hasSystem = ov.databases.some((d) => d.system) || ov.users.some((u) => u.system);
+    const cover = bk ? Object.fromEntries(backupCoverage(bk.jobs, ov.databases.filter((d) => !d.system).map((d) => ({ engine, name: d.name })), []).dbs.map((c) => [c.name, c])) : null;
+    const backupBadge = (name) => {
+      const c = cover && cover[name];
+      if (!c) return null;
+      const a = (cls, text, title) => h('a', { href: '#/backups', class: 'badge ' + cls, style: { marginLeft: '6px', textDecoration: 'none' }, title }, text);
+      return !c.jobs.length ? a('warn', 'not backed up', 'No backup job saves this database. Open Backups to add one.') : c.ok === false ? a('bad', 'backup failing', `Last run of ${c.jobs.join(', ')} failed`) : c.ok === null ? a('', 'backup not run yet', `Job ${c.jobs.join(', ')} has not run yet`) : a('ok', 'backed up', `Saved by ${c.jobs.join(', ')}`);
+    };
     const reload = () => { status = null; paint().catch(fail); };
     const create = h('button', { class: 'primary', cmd: 'panel: opens the form. Nothing runs until you press Create.', onclick: () => createDialog(engine, reload) }, 'New database');
     const total = ov.databases.reduce((n, d) => n + (Number(d.sizeMb) || 0), 0);
     const userDbs = new Set(ov.users.flatMap((u) => u.databases || []));
     const mine = ov.databases.filter((d) => !d.system);
     const sizeText = (mb) => fmt.bytes((Number(mb) || 0) * 1048576);
-    const strip = h('div', { class: 'strip' }, h('span', { class: 'label' }, `${e.label} ${e.version}`), h('span', { class: 'muted' }, `${mine.length} database${mine.length === 1 ? '' : 's'} · ${ov.users.filter((u) => !u.system).length} user${ov.users.filter((u) => !u.system).length === 1 ? '' : 's'} · ${sizeText(total)} in total`));
+    const unsaved = cover ? Object.values(cover).filter((c) => !c.jobs.length).length : 0;
+    const strip = h('div', { class: 'strip' + (unsaved ? ' warn' : '') }, h('span', { class: 'label' }, `${e.label} ${e.version}`), h('span', { class: 'muted' }, `${mine.length} database${mine.length === 1 ? '' : 's'} · ${ov.users.filter((u) => !u.system).length} user${ov.users.filter((u) => !u.system).length === 1 ? '' : 's'} · ${sizeText(total)} in total`),
+      unsaved ? h('a', { href: '#/backups', class: 'badge warn', style: { textDecoration: 'none' } }, `${unsaved} not backed up`) : null);
+    const sysToggle = () => (hasSystem ? h('label', { class: 'row', style: { fontSize: '12.5px' } }, h('input', { type: 'checkbox', checked: showSystem, onchange: (ev) => { showSystem = ev.target.checked; drawDbs(); drawUsers(); } }), 'Show system databases and users') : null);
     const dbSort = { key: 'sizeMb', dir: 'desc', onSort(k) { dbSort.dir = dbSort.key === k && dbSort.dir === 'asc' ? 'desc' : 'asc'; dbSort.key = k; drawDbs(); } };
     const dbQ = h('input', { class: 'grow', placeholder: 'Filter databases…', 'aria-label': 'Filter databases', oninput: () => drawDbs() });
     const dbHost = h('div', {});
     const drawDbs = () => dbHost.replaceChildren(dbTable());
+    const userHost = h('div', {}); const drawUsers = () => userHost.replaceChildren(userTable());
     const dbCard = (
-      h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `Databases (${ov.databases.length})`), create), ov.databases.length > 6 ? h('div', { class: 'toolbar' }, dbQ) : null, dbHost));
+      h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `Databases (${mine.length})`), create), ov.databases.length > 6 || hasSystem ? h('div', { class: 'toolbar' }, ov.databases.length > 6 ? dbQ : null, sysToggle()) : null, dbHost));
     const dbTable = () => (
         dataTable({ sort: dbSort, filterText: dbQ.value,
           columns: [
-            { key: 'name', label: 'Name', phone: 'title', render: (x) => h('span', {}, x.name, x.system ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, 'system') : (userDbs.has(x.name) ? null : h('span', { class: 'badge warn', style: { marginLeft: '6px' }, title: 'No user can use this database yet. Open the Users tab and give one access.' }, 'no user'))) },
+            { key: 'name', label: 'Name', phone: 'title', render: (x) => h('span', {}, x.name, x.system ? null : backupBadge(x.name), x.system ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, 'system') : (userDbs.has(x.name) ? null : h('span', { class: 'badge warn', style: { marginLeft: '6px' }, title: 'No user can use this database yet. Open the Users tab and give one access.' }, 'no user'))) },
             { key: 'sizeMb', label: 'Size', render: (x) => sizeText(x.sizeMb) },
             { key: 'tables', label: engine === 'mysql' ? 'Tables' : 'Owner', phone: 'hide', render: (x) => (engine === 'mysql' ? String(x.tables) : x.owner || '') },
           ],
-          rows: ov.databases, empty: ov.databases.length ? 'No database matches' : h('div', {}, h('p', {}, 'No databases yet.'), h('button', { class: 'primary', onclick: () => createDialog(engine, reload) }, 'Create the first database')),
+          rows: ov.databases.filter((d) => showSystem || !d.system), empty: ov.databases.length ? 'No database matches' : h('div', {}, h('p', {}, 'No databases yet.'), h('button', { class: 'primary', onclick: () => createDialog(engine, reload) }, 'Create the first database')),
           rowActions: (x) => (x.system ? null : h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
             h('button', { class: 'sm', cmd: `${dumpTip(engine, x.name)}\ngzip -t <that file>   # checks it is readable`, onclick: () => exportDialog(engine, x.name) }, 'Export'),
             h('button', { class: 'sm', cmd: 'panel: opens the form that writes DB_HOST, DB_DATABASE, DB_USERNAME, DB_PASSWORD into an app’s .env', onclick: () => useInAppDialog(engine, x.name, ov.users) }, 'Use in app'),
             actionMenu([
+              { label: 'Back up…', cmd: 'panel: opens the new backup job form with this database ticked. Nothing runs until you save it.', onclick: () => { try { sessionStorage.setItem('backups.prefill', JSON.stringify({ engine, name: x.name })); } catch { /* ignore */ } location.hash = '#/backups'; } },
               { label: 'Import…', cmd: 'panel: opens the import form (the current contents are exported first)', onclick: () => importDialog(engine, x.name, reload) },
               { label: 'Drop database…', cls: 'danger', cmd: engine === 'mysql' ? sqlCmd(engine, `DROP DATABASE \`${x.name}\`;`) : sqlCmd(engine, `DROP DATABASE "${x.name}" WITH (FORCE);`), onclick: () => dropDb(engine, x.name, reload) },
             ]))),
         }));
-    const userCard = (
-      h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `Users (${ov.users.length})`), h('button', { cmd: 'panel: opens the form. Nothing runs until you press Create user.', onclick: () => userDialog(engine, ov, reload) }, 'New user')),
+    const userTable = () => (
         dataTable({
           columns: [
             { key: 'name', label: 'User', phone: 'title', render: (x) => h('span', {}, x.name, x.system ? h('span', { class: 'badge', style: { marginLeft: '6px' } }, 'system') : (x.databases.length ? null : h('span', { class: 'badge warn', style: { marginLeft: '6px' }, title: 'This user cannot use any database. Press Access to give it one.' }, 'no database'))) },
             { key: 'host', label: 'From', phone: 'hide' },
             { key: 'databases', label: 'Can use', sortable: false, render: (x) => (x.databases.length ? x.databases.join(', ') : h('span', { class: 'muted' }, 'nothing')) },
           ],
-          rows: ov.users, empty: 'No users.',
+          rows: ov.users.filter((u) => showSystem || !u.system), empty: 'No users.',
           rowActions: (x) => (x.system ? null : h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
             h('button', { class: 'sm', cmd: engine === 'mysql' ? 'panel: pick databases. Runs GRANT ALL PRIVILEGES ON <db>.* TO / REVOKE ALL PRIVILEGES ON <db>.* FROM this user' : 'panel: pick databases. Runs GRANT ALL ON DATABASE <db> TO / REVOKE ... FROM this user', onclick: () => accessDialog(engine, x, ov.databases, reload) }, 'Access'),
             actionMenu([
               { label: 'New password…', cmd: engine === 'mysql' ? sqlCmd(engine, `ALTER USER '${x.name}'@'localhost' IDENTIFIED BY '<generated password>';`) : sqlCmd(engine, `ALTER ROLE "${x.name}" WITH PASSWORD '<generated password>';`), onclick: () => resetPw(engine, x.name) },
               { label: 'Delete user…', cls: 'danger', cmd: engine === 'mysql' ? sqlCmd(engine, `DROP USER '${x.name}'@'localhost';`) : sqlCmd(engine, `DROP OWNED BY "${x.name}"; DROP ROLE "${x.name}";`), onclick: () => dropUser(engine, x.name, reload) },
             ]))),
-        })));
-    drawDbs();
+        }));
+    const userCard = h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `Users (${ov.users.filter((u) => !u.system).length})`), h('button', { cmd: 'panel: opens the form. Nothing runs until you press Create user.', onclick: () => userDialog(engine, ov, reload) }, 'New user')), hasSystem ? h('div', { class: 'toolbar' }, sysToggle()) : null, userHost);
+    drawDbs(); drawUsers();
     box.replaceChildren(strip, tabs([
-      { id: 'dbs', label: `Databases (${ov.databases.length})`, render: () => dbCard },
-      { id: 'users', label: `Users (${ov.users.length})`, render: () => userCard },
+      { id: 'dbs', label: `Databases (${mine.length})`, render: () => dbCard },
+      { id: 'users', label: `Users (${ov.users.filter((u) => !u.system).length})`, render: () => userCard },
     ], subTab, (id) => { subTab = id; try { sessionStorage.setItem('db.sub', id); } catch { /* ignore */ } }), exportsNote());
   }
   const exportsNote = () => h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Exports are compressed .sql.gz files saved on the server (the five newest per database are kept) and can be downloaded. Importing replaces the database, but the panel saves the previous contents first and restores them automatically if the import fails.');
