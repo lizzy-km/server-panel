@@ -77,18 +77,21 @@ function ownComputerDb(servers, load) {
   const sel = h('select', {}, ...servers.map((x) => h('option', { value: x.id }, x.name)));
   const local = h('input', { type: 'number', value: 3306, style: { width: '110px' } });
   const remote = h('input', { type: 'number', value: 13306, style: { width: '110px' } });
+  const keyPath = h('input', { placeholder: 'C:\\Users\\you\\.ssh\\server.pem  (optional)', style: { width: '100%' } });
   const cmdBox = h('pre', { class: 'out', style: { userSelect: 'all', whiteSpace: 'pre-wrap' } });
   const cur = () => servers.find((x) => x.id === sel.value) || servers[0];
   const sync = () => {
     const sv = cur(); const lp = Number(local.value) || 3306; const rp = Number(remote.value) || 13306;
-    cmdBox.textContent = `ssh -N -R 127.0.0.1:${rp}:127.0.0.1:${lp} ${sv.port && sv.port !== 22 ? `-p ${sv.port} ` : ''}${sv.username}@${sv.host}`;
+    const kp = keyPath.value.trim();
+    cmdBox.textContent = `ssh -N -o ExitOnForwardFailure=yes ${kp ? `-i "${kp.replace(/"/g, '')}" ` : ''}-R 127.0.0.1:${rp}:127.0.0.1:${lp} ${sv.port && sv.port !== 22 ? `-p ${sv.port} ` : ''}${sv.username}@${sv.host}`;
   };
-  [sel, local, remote].forEach((el) => el.addEventListener('input', sync)); sync();
+  [sel, local, remote, keyPath].forEach((el) => el.addEventListener('input', sync)); sync();
   const add = h('button', { class: 'primary', cmd: 'panel: saves a connection to 127.0.0.1 on that server (where the tunnel ends); you type the database user and password' }, 'Add this connection');
   add.onclick = () => connectionDialog({ name: 'Database on my computer', host: '127.0.0.1', port: Number(remote.value) || 13306, user: 'root', via: sel.value }, async () => { await load(); }, servers, { isNew: true });
   const field = (l, el) => h('div', { class: 'field' }, h('label', {}, l), el);
   return [...head,
     h('div', { class: 'grid2' }, field('Tunnel ends on server', sel), h('div', { class: 'row', style: { gap: '10px' } }, field('Port on my PC', local), field('Port on the server', remote))),
+    field('Private key file on my PC (the key this panel uses to log in to that server; your PC’s own key is rarely authorized there)', keyPath),
     h('p', { class: 'muted', style: { fontSize: '12.5px' } }, '1. Run this on your PC and keep it open (or use autossh to keep it up):'), cmdBox,
     h('p', { class: 'muted', style: { fontSize: '12.5px' } }, '2. Then add the connection. The database must accept the user you give from 127.0.0.1 (a local WAMP / XAMPP “root” does). Use a password and a limited user for anything that matters.'), add];
 }
