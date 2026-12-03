@@ -150,10 +150,10 @@ Health check: services over HTTP on their port (any answer below 500 by default,
 
 The panel keeps its settings in your browser, so a new browser, cleared site data or a re-added server starts with an empty list. Every
 successful deploy and every saved change therefore leaves a copy of the app's settings (never a secret) next to the app, in
-`<apps folder>/<name>/.panel-app.json`. On the Deploy page the panel looks for app folders on the server (and shows a notice after you
-add a server), and **Restore selected** brings them back with their settings and environment variables (read from `shared/.env`).
+`<apps folder>/<name>/.panel-app.json`. Whenever you open the Deploy page, and right after you add a server, the panel looks for app
+folders in its apps folder, `/srv/apps` and `/var/www` and **restores the ones with a settings file automatically**, with their settings and environment variables (read from `shared/.env`).
 Private repositories need their access token or deploy key entered again (they are never stored on the server). Apps deployed by an older
-panel have no settings file yet: type their repository URL once and the port is read from the service unit; the next deploy writes the file.
+panel have no settings file yet and wait in a card: type their repository URL once and the port is read from the service unit; the next deploy writes the file.
 Laravel apps and nginx sites you adopted are added again with the same *Add an existing app* / *Adopt* buttons.
 
 ### Already running something? Adopt it as it is
