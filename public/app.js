@@ -4,6 +4,8 @@
 // ---------------------------------------------------------------- helpers
 const SVGNS = 'http://www.w3.org/2000/svg';
 
+// make changes
+
 function h(tag, props, ...children) {
   const svg = ['svg', 'path', 'line', 'text', 'polyline', 'polygon', 'g', 'rect', 'circle', 'ellipse'].includes(tag);
   const el = svg ? document.createElementNS(SVGNS, tag) : document.createElement(tag);
