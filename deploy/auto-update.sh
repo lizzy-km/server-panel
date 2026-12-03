@@ -7,8 +7,9 @@
 # What it does, every run:
 #   1. does nothing (and prints nothing) when origin/<branch> has no new commits
 #   2. fast-forwards only: a checkout with local edits or a diverged branch is left alone and reported
-#   3. runs `npm ci --omit=dev` when package-lock.json / package.json changed
-#   4. restarts the service and waits until the panel answers; if it does not, it goes back to the previous commit and restarts again
+#   3. applies the new code (restarts the service, or re-runs the installer, see PANEL_REINSTALL) and waits until the panel answers;
+#      if it does not, it goes back to the previous commit and applies that again
+# node_modules/ is committed in this repository, so no npm install is needed (or wanted: it would replace the vendored copies).
 # Settings (environment variables, or edit the defaults):
 set -uo pipefail
 APP_DIR="${PANEL_APP_DIR:-/opt/server-panel}"      # the git checkout the service runs from
@@ -16,7 +17,9 @@ BRANCH="${PANEL_UPDATE_BRANCH:-main}"
 SERVICE="${PANEL_SERVICE:-server-panel}"
 URL="${PANEL_HEALTH_URL:-http://127.0.0.1:8080/api/session}"
 WAIT="${PANEL_HEALTH_WAIT:-30}"                    # seconds to wait for the panel after a restart
-OWNER="${PANEL_GIT_USER:-}"                        # run git / npm as this user (default: whoever owns the checkout)
+OWNER="${PANEL_GIT_USER:-}"                        # run git as this user (default: whoever owns the checkout)
+REINSTALL="${PANEL_REINSTALL:-0}"                  # 1: the service runs from a copy made by deploy/install-al2023.sh (/opt/server-panel):
+                                                   #    APP_DIR is then your clone, and an update re-runs that installer (needs root)
 
 log() { echo "$(date '+%F %T') $*"; }
 die() { log "ERROR: $*"; exit 1; }
@@ -38,17 +41,14 @@ g merge-base --is-ancestor "$OLD" "$NEW" || die "local $OLD is not behind origin
 log "updating $(echo "$OLD" | cut -c1-7) -> $(echo "$NEW" | cut -c1-7) ($(g log -1 --pretty=%s "$NEW" | cut -c1-80))"
 g merge --ff-only --quiet "origin/$BRANCH" || die "fast-forward failed"
 
-if ! g diff --quiet "$OLD" "$NEW" -- package.json package-lock.json; then
-  log "dependencies changed: npm ci"
-  ( cd "$APP_DIR" && as npm ci --omit=dev --no-audit --no-fund ) || { log "npm ci failed: going back"; g reset --hard --quiet "$OLD"; die "update aborted, still on $OLD"; }
-fi
-
 up() { for _ in $(seq 1 "$WAIT"); do curl -fs -o /dev/null --max-time 3 "$URL" && return 0; sleep 1; done; return 1; }
-restart() { if [ "$(id -u)" = 0 ]; then systemctl restart "$SERVICE"; else sudo -n systemctl restart "$SERVICE"; fi; }
+restart() {
+  if [ "$REINSTALL" = 1 ]; then ( cd "$APP_DIR" && ./deploy/install-al2023.sh ) >/dev/null
+  elif [ "$(id -u)" = 0 ]; then systemctl restart "$SERVICE"; else sudo -n systemctl restart "$SERVICE"; fi
+}
 
 restart && up && { log "updated and healthy"; exit 0; }
 
 log "the panel did not come up: going back to $(echo "$OLD" | cut -c1-7)"
 g reset --hard --quiet "$OLD"
-( cd "$APP_DIR" && as npm ci --omit=dev --no-audit --no-fund ) >/dev/null 2>&1
 restart; up && die "rolled back to $OLD (the new version does not start)" || die "rolled back but the panel is still down: check journalctl -u $SERVICE"
