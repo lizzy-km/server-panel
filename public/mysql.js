@@ -31,7 +31,8 @@ function pageMysqlConnections() {
   const root = h('div', {});
   const box = h('div', {});
   const quick = h('div', { class: 'card', style: { marginTop: '14px' } });
-  root.append(pageHeader('MySQL', 'Connect to WAMP, XAMPP or any MySQL / MariaDB server and manage it from here', h('button', { class: 'primary', cmd: 'panel: opens the form to save a database connection', onclick: () => connectionDialog(null, load) }, 'Add connection')), box, quick);
+  const remoteCard = h('div', { class: 'card', style: { marginTop: '14px' } });
+  root.append(pageHeader('MySQL', 'Connect to WAMP, XAMPP or any MySQL / MariaDB server and manage it from here', h('button', { class: 'primary', cmd: 'panel: opens the form to save a database connection', onclick: () => connectionDialog(null, load) }, 'Add connection')), box, quick, remoteCard);
 
   async function load() {
     const [c, s] = await Promise.all([myApi('/api/mysql/connections'), myApi('/api/servers')]);
@@ -51,6 +52,7 @@ function pageMysqlConnections() {
       ],
     }))) : h('div', { class: 'card empty' }, 'No connections yet. Use “Look for a local database” below, or Add connection.'));
     box.dataset.servers = JSON.stringify(servers);
+    remoteCard.replaceChildren(...ownComputerDb(servers, load));
   }
 
   const find = h('button', { class: 'primary', cmd: 'panel: tries 127.0.0.1 on ports 3306, 3307, 3308 and 3309 with user root and an empty password (the WAMP / XAMPP defaults). Nothing is changed.' }, 'Look for a local database');
@@ -66,6 +68,29 @@ function pageMysqlConnections() {
   quick.append(h('h2', {}, 'WAMP / XAMPP on this computer'), h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'The panel talks to the database directly (port 3306). WAMP and XAMPP usually have a user “root” with no password. Use a password and a limited user for anything that matters.'), find, found);
   load().catch(fail);
   return root;
+}
+
+/** A database on the user's own computer, for a panel that runs on a production server: the computer opens a reverse SSH tunnel to a managed server, and the panel reaches it from there. */
+function ownComputerDb(servers, load) {
+  const head = [h('h2', {}, 'Database on my own computer'), h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'A panel running on a server cannot see a database on your PC. Open a reverse SSH tunnel from your PC to one of your servers: the database then appears on that server’s own 127.0.0.1, and the panel reaches it through the usual SSH connection. Nothing is opened to the internet.')];
+  if (!servers.length) return [...head, h('div', { class: 'alert warn' }, 'Add a server first (Servers page): the tunnel ends on one of your servers.')];
+  const sel = h('select', {}, ...servers.map((x) => h('option', { value: x.id }, x.name)));
+  const local = h('input', { type: 'number', value: 3306, style: { width: '110px' } });
+  const remote = h('input', { type: 'number', value: 13306, style: { width: '110px' } });
+  const cmdBox = h('pre', { class: 'out', style: { userSelect: 'all', whiteSpace: 'pre-wrap' } });
+  const cur = () => servers.find((x) => x.id === sel.value) || servers[0];
+  const sync = () => {
+    const sv = cur(); const lp = Number(local.value) || 3306; const rp = Number(remote.value) || 13306;
+    cmdBox.textContent = `ssh -N -R 127.0.0.1:${rp}:127.0.0.1:${lp} ${sv.port && sv.port !== 22 ? `-p ${sv.port} ` : ''}${sv.username}@${sv.host}`;
+  };
+  [sel, local, remote].forEach((el) => el.addEventListener('input', sync)); sync();
+  const add = h('button', { class: 'primary', cmd: 'panel: saves a connection to 127.0.0.1 on that server (where the tunnel ends); you type the database user and password' }, 'Add this connection');
+  add.onclick = () => connectionDialog({ name: 'Database on my computer', host: '127.0.0.1', port: Number(remote.value) || 13306, user: 'root', via: sel.value }, async () => { await load(); }, servers, { isNew: true });
+  const field = (l, el) => h('div', { class: 'field' }, h('label', {}, l), el);
+  return [...head,
+    h('div', { class: 'grid2' }, field('Tunnel ends on server', sel), h('div', { class: 'row', style: { gap: '10px' } }, field('Port on my PC', local), field('Port on the server', remote))),
+    h('p', { class: 'muted', style: { fontSize: '12.5px' } }, '1. Run this on your PC and keep it open (or use autossh to keep it up):'), cmdBox,
+    h('p', { class: 'muted', style: { fontSize: '12.5px' } }, '2. Then add the connection. The database must accept the user you give from 127.0.0.1 (a local WAMP / XAMPP “root” does). Use a password and a limited user for anything that matters.'), add];
 }
 
 function connectionDialog(existing, done, servers, { isNew } = {}) {
