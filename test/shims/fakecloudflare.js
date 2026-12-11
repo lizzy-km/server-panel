@@ -14,7 +14,7 @@ function startFakeCloudflare(TOKEN, state) {
         const send = (code, result, extra = {}) => { rs.writeHead(code, { 'content-type': 'application/json' }); rs.end(JSON.stringify(code < 300 ? { success: true, result, ...extra } : { success: false, errors: [{ code: 1000, message: result }] })); };
         if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, 'Invalid token');
         if (p === '/user/tokens/verify') return send(200, { status: 'active' });
-        if (p === '/zones') return send(200, [{ id: 'z1', name: 'example.com', status: 'active', account: { id: 'acc1' }, name_servers: ['ann.ns.cloudflare.com', 'bob.ns.cloudflare.com'] }], { result_info: { total_pages: 1 } });
+        if (p === '/zones') return send(200, cfState.zones || [{ id: 'z1', name: 'example.com', status: 'active', account: { id: 'acc1' }, name_servers: ['ann.ns.cloudflare.com', 'bob.ns.cloudflare.com'] }], { result_info: { total_pages: 1 } });
         if (p === '/zones/z1') return send(200, { id: 'z1', name: 'example.com', account: { id: 'acc1' } });
         if (p === '/zones/z1/dns_records' && req.method === 'GET') return send(200, cfState.records, { result_info: { total_pages: 1 } });
         if (p === '/zones/z1/dns_records' && req.method === 'POST') { const r = { id: 'r' + cfState.seq++, ...b }; cfState.records.push(r); return send(200, r); }
