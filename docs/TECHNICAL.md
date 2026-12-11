@@ -6128,22 +6128,22 @@ These were found by reading the code for this document. Nothing here has been fi
 | # | Where | Observation | Status |
 |---|---|---|---|
 | 1 | `public/databases.js:146,200,209` vs `public/mysql.js:281,292,348` | Both files declare the globals `userDialog`, `exportDialog` and `importDialog` with different parameters. `mysql.js` loads last (`index.html`), so its versions win and the Databases page buttons Export, Import and New user call them with the wrong arguments. | **Fixed in f96f738** (renamed; `test/globals.test.js` added) |
-| 2 | `server/lib/mysqlpanel.js:438` | `if (!revoke \|\| true)` is always true (FLUSH PRIVILEGES always runs). Harmless, but the condition is dead code. | Confirmed |
-| 3 | `server/lib/mysqlpanel.js` `test()` | Calls `clean()` without `selfId`, so testing an existing connection under its own name from the edit form can return 409 (the list's Test button avoids it by sending the name `(test)`). | Reported |
-| 4 | `server/lib/mysqlpanel.js` `conn()` | Concurrent calls with a cold pool can open duplicate connections; the overwritten one is leaked until process exit. | Reported |
-| 5 | `server/lib/mysqlpanel.js` / `mysqlclient.js` | TLS is encryption only: certificates are not verified. The connect timer covers the TCP connect, not the handshake reads. | Reported |
-| 6 | `server/lib/mysqlpanel.js` `importSql`, `grant()` | No system-database check on import, no system-user check on grant, no automatic rollback after a failed import. | Reported |
-| 7 | `server/lib/mysqlpanel.js` `exportDatabase` | A failed export leaves a partial file behind; manual exports and import safety dumps share the keep-5 retention per database. | Reported |
-| 8 | `server/lib/domains.js:164,279` | Certificate paths are built from `site.tls.certName` only. Switching an adopted site whose certificate is external (`tls.external`, no `certName`) to generated mode would produce `.../live/undefined`. | Confirmed (paths use `certName`); effect by reading |
-| 9 | `server/lib/domains.js` `renderNginx` | With HTTPS on and `forceHttps` off, the port 80 server block does not receive `client_max_body_size`, gzip or `customConfig`. | Reported |
-| 10 | `server/lib/security.js` `fwScript` | No `set -e` and the script ends in `echo ok`, so firewall / fail2ban command failures mostly go unreported. The firewall is started before the SSH and panel ports are added although a comment says "BEFORE". The "failed logins in 24 hours" figure counts the last 5000 lines of `/var/log/secure` without a time filter. | Reported |
+| 2 | `server/lib/mysqlpanel.js:438` | `if (!revoke \|\| true)` is always true (FLUSH PRIVILEGES always runs). Harmless, but the condition is dead code. | Fixed |
+| 3 | `server/lib/mysqlpanel.js` `test()` | Calls `clean()` without `selfId`, so testing an existing connection under its own name from the edit form can return 409 (the list's Test button avoids it by sending the name `(test)`). | Fixed |
+| 4 | `server/lib/mysqlpanel.js` `conn()` | Concurrent calls with a cold pool can open duplicate connections; the overwritten one is leaked until process exit. | Fixed |
+| 5 | `server/lib/mysqlpanel.js` / `mysqlclient.js` | TLS is encryption only: certificates are not verified. The connect timer covers the TCP connect, not the handshake reads. | Left as is (certificate verification is an opt-in behaviour change) |
+| 6 | `server/lib/mysqlpanel.js` `importSql`, `grant()` | No system-database check on import, no system-user check on grant, no automatic rollback after a failed import. | Left as is (policy decision) |
+| 7 | `server/lib/mysqlpanel.js` `exportDatabase` | A failed export leaves a partial file behind; manual exports and import safety dumps share the keep-5 retention per database. | Partly fixed: a failed export now removes its partial file; shared retention left |
+| 8 | `server/lib/domains.js:164,279` | Certificate paths are built from `site.tls.certName` only. Switching an adopted site whose certificate is external (`tls.external`, no `certName`) to generated mode would produce `.../live/undefined`. | Fixed |
+| 9 | `server/lib/domains.js` `renderNginx` | With HTTPS on and `forceHttps` off, the port 80 server block does not receive `client_max_body_size`, gzip or `customConfig`. | Fixed |
+| 10 | `server/lib/security.js` `fwScript` | No `set -e` and the script ends in `echo ok`, so firewall / fail2ban command failures mostly go unreported. The firewall is started before the SSH and panel ports are added although a comment says "BEFORE". The "failed logins in 24 hours" figure counts the last 5000 lines of `/var/log/secure` without a time filter. | Fixed (firewall script, earlier); the log count is now labelled as recent attempts |
 | 11 | `server/lib/sshconfig.js:222` | In `writeKeys` the final `mv` follows a `;`, so it still runs if writing the temporary file failed. | Confirmed (the `;` before `mv`); effect by reading |
-| 12 | `server/lib/dnsmanager.js` `assign` | The rollback after a failed assignment removes only the record it created, not the records it deleted for `replace`. | Reported |
-| 13 | `server/lib/dnsprovider.js` | `zoneName` and `nameServers` are used by callers but missing from the interface comment. | Reported |
-| 14 | `server/lib/backups.js` | A job whose S3 secret is a `bv:` reference needs the vault unlocked to save or run manually; scheduled runs do not, because the key is copied into the server's env file. | Reported (by design, worth knowing) |
-| 15 | `server/lib/host.js` `slot()`, `LocalHost.run` | The concurrency limit of 6 can briefly be exceeded; `timedOut` also fires on a max-buffer overflow; `FileManager.resolve` has a check-then-use window. | Reported |
+| 12 | `server/lib/dnsmanager.js` `assign` | The rollback after a failed assignment removes only the record it created, not the records it deleted for `replace`. | Fixed |
+| 13 | `server/lib/dnsprovider.js` | `zoneName` and `nameServers` are used by callers but missing from the interface comment. | Fixed |
+| 14 | `server/lib/backups.js` | A job whose S3 secret is a `bv:` reference needs the vault unlocked to save or run manually; scheduled runs do not, because the key is copied into the server's env file. | By design |
+| 15 | `server/lib/host.js` `slot()`, `LocalHost.run` | The concurrency limit of 6 can briefly be exceeded; `timedOut` also fires on a max-buffer overflow; `FileManager.resolve` has a check-then-use window. | Partly fixed: slot limit and maxBuffer flag; the file-resolve race is left |
 | 16 | `deploy/auto-update.sh` | Rollback path has never been exercised against a real service; installer mode (`PANEL_REINSTALL=1`) not run on a real server. | Known, from testing |
-| 17 | `server/lib/aws.js` | Region derivation from the availability zone fails for Local Zones. | Reported |
+| 17 | `server/lib/aws.js` | Region derivation from the availability zone fails for Local Zones. | Fixed |
 
 Where a part of this document says "(inferred)", the reason is not written in a comment, the README, a test or a commit message: it is the
 writer's reading of the code.

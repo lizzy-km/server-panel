@@ -160,3 +160,21 @@ test('routes: real nginx + PHP-FPM + Node + static files behind ONE domain', { s
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('nginx: port-80 block keeps body limit and custom config when HTTP is not forced; external certs keep their own paths', () => {
+  const s = site({ upstream: { type: 'url', url: 'http://127.0.0.1:4000' }, tls: { certName: 'example.com' }, forceHttps: false, maxBodyMb: 77, customConfig: 'add_header X-Test 1;' });
+  const c = renderNginx(s, { ...baseCtx, upstreamUrl: 'http://127.0.0.1:4000', tlsActive: true });
+  assert.equal(c.match(/client_max_body_size 77m;/g).length, 2);
+  assert.equal(c.match(/add_header X-Test 1;/g).length, 2);
+  const ext = renderNginx({ ...s, tls: { external: true, certFile: '/etc/ssl/my/chain.pem', keyFile: '/etc/ssl/my/key.pem' } }, { ...baseCtx, upstreamUrl: 'http://127.0.0.1:4000', tlsActive: true });
+  assert.match(ext, /ssl_certificate\s+\/etc\/ssl\/my\/chain\.pem;/);
+  assert.match(ext, /ssl_certificate_key \/etc\/ssl\/my\/key\.pem;/);
+  assert.ok(!/live\/undefined/.test(ext));
+});
+
+test('aws: Local Zone availability zones map to their parent region', () => {
+  const { parseMetadata } = require('../server/lib/aws');
+  const m = (az) => parseMetadata(`instance-id=i-0abc\nplacement/availability-zone=${az}\n`).region;
+  assert.equal(m('eu-west-1a'), 'eu-west-1');
+  assert.equal(m('us-west-2-lax-1a'), 'us-west-2');
+});

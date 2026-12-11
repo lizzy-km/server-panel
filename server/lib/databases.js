@@ -243,6 +243,7 @@ USE_SUDO=${host.useSudo ? 1 : 0}
 priv() { if [ "$USE_SUDO" = 1 ] && [ "$(id -u)" != 0 ]; then sudo -n "$@"; else "$@"; fi; }
 priv mkdir -p ${shq(dir)}; priv chown "$(id -un)" ${shq(dir)}; chmod 700 ${shq(dir)}
 set -- ${shq(dir + '/' + file)}
+trap 'rc=$?; if [ "$rc" != 0 ]; then rm -f "$1"; fi' EXIT
 ${DatabaseManager.dumpCommand(engine, db)}
 chmod 600 "$1"
 gzip -t "$1"

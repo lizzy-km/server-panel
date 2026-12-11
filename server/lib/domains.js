@@ -161,7 +161,10 @@ function renderNginx(site, ctx) {
   const names = [site.domain, ...(site.aliases || [])].join(' ');
   const tls = !!(ctx.tlsActive && site.tls);
   const v6 = ctx.ipv6 !== false;
-  const cert = tls ? `${ctx.letsencryptDir}/live/${site.tls.certName}` : null;
+  // Let's Encrypt certs live under live/<name>; an adopted external cert keeps its own file paths
+  const ext = tls && site.tls.external && site.tls.certFile;
+  const certFile = tls ? (ext ? site.tls.certFile : `${ctx.letsencryptDir}/live/${site.tls.certName}/fullchain.pem`) : null;
+  const keyFile = tls ? (ext ? (site.tls.keyFile || certFile.replace(/[^/]*$/, 'privkey.pem')) : `${ctx.letsencryptDir}/live/${site.tls.certName}/privkey.pem`) : null;
   const up = site.upstream;
   const app = ctx.app && (ctx.app.mode === 'static' || ctx.app.mode === 'php') ? ctx.app : null;
   const redirect = up.type === 'redirect' ? `    location / {\n        return ${up.permanent === false ? 302 : 301} ${up.url}$request_uri;\n    }` : null; // {mode, root, spa, fastcgi}
@@ -248,10 +251,10 @@ ${custom}`;
   }
   const http2On = ctx.http2 === 'directive';
   out += `server {\n    listen 80;\n${v6 ? '    listen [::]:80;\n' : ''}    server_name ${names};\n    access_log ${ctx.logDir}/${site.domain}.access.log;\n\n${acme}\n\n`;
-  out += site.forceHttps !== false ? `    location / {\n        return 301 https://$host$request_uri;\n    }\n}\n\n` : `${proxyLocation}\n}\n\n`;
+  out += site.forceHttps !== false ? `    location / {\n        return 301 https://$host$request_uri;\n    }\n}\n\n` : `${rootLines}${up.type === 'redirect' ? '' : GZIP}    client_max_body_size ${site.maxBodyMb || 10}m;\n${custom}\n${proxyLocation}\n}\n\n`;
   out += `server {\n    listen 443 ssl${http2On ? '' : ' http2'};\n${v6 ? `    listen [::]:443 ssl${http2On ? '' : ' http2'};\n` : ''}${http2On ? '    http2 on;\n' : ''}${common}
-    ssl_certificate     ${cert}/fullchain.pem;
-    ssl_certificate_key ${cert}/privkey.pem;
+    ssl_certificate     ${certFile};
+    ssl_certificate_key ${keyFile};
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_session_cache shared:SSL:10m;
     ssl_session_timeout 1d;
@@ -276,7 +279,7 @@ class DomainManager {
 
   confPath(site) { return `${this.config.nginxConfDir}/${site.confFile || `panel-${site.domain}.conf`}`; }
   mapPath() { return `${this.config.nginxConfDir}/${MAP_FILE}`; }
-  certDir(site) { return site.tls ? `${this.config.letsencryptDir}/live/${site.tls.certName}` : null; }
+  certDir(site) { if (!site.tls) return null; return site.tls.external && site.tls.certFile ? site.tls.certFile.replace(/\/[^/]*$/, '') : `${this.config.letsencryptDir}/live/${site.tls.certName}`; }
 
   /** Viewers get the site without its raw nginx text (it can reveal internal addresses); admins get everything. */
   publicSite(site, admin = true) {
@@ -718,7 +721,7 @@ echo ok`;
     let tls = null;
     if (sum.sslCert) {
       const m = sum.sslCert.match(new RegExp(`^${this.config.letsencryptDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/live/([^/]+)/fullchain\\.pem$`));
-      tls = m ? { certName: m[1], email: null, staging: false, adopted: true, issuedAt: null } : { external: true, certFile: sum.sslCert, adopted: true };
+      tls = m ? { certName: m[1], email: null, staging: false, adopted: true, issuedAt: null } : { external: true, certFile: sum.sslCert, keyFile: sum.sslKey || null, adopted: true };
     }
     const site = {
       id: crypto.randomUUID(), serverId, domain, aliases, adopted: true, confFile: file,

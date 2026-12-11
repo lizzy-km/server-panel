@@ -99,11 +99,18 @@ class MysqlPanel {
     const hit = this.pool.get(id);
     if (hit && !hit.conn.closed) { clearTimeout(hit.timer); hit.timer = setTimeout(() => this.closeConn(id), 5 * 60 * 1000); hit.timer.unref(); return hit.conn; }
     if (hit) this.closeConn(id);
+    // concurrent first callers share one connect, so no duplicate (leaked) connection is opened
+    if (!this.connecting) this.connecting = new Map();
+    if (this.connecting.has(id)) return this.connecting.get(id);
     const c = this.find(id);
-    const conn = await this.open(c, this.passwordOf(c));
-    const timer = setTimeout(() => this.closeConn(id), 5 * 60 * 1000); timer.unref();
-    this.pool.set(id, { conn, timer });
-    return conn;
+    const p = (async () => {
+      const conn = await this.open(c, this.passwordOf(c));
+      const timer = setTimeout(() => this.closeConn(id), 5 * 60 * 1000); timer.unref();
+      this.pool.set(id, { conn, timer });
+      return conn;
+    })().finally(() => this.connecting.delete(id));
+    this.connecting.set(id, p);
+    return p;
   }
   closeConn(id) { const hit = this.pool.get(id); if (hit) { clearTimeout(hit.timer); hit.conn.close(); this.pool.delete(id); } }
   closeAll() { for (const id of [...this.pool.keys()]) this.closeConn(id); }
@@ -111,7 +118,7 @@ class MysqlPanel {
   /** Try a connection without saving it. Input like create(); `id` re-uses a saved connection's password. */
   async test(input) {
     const saved = input.id ? this.find(input.id) : null;
-    const v = this.clean({ name: 'test', ...input }, { partial: false });
+    const v = this.clean({ name: 'test', ...input }, { partial: false, selfId: input.id });
     this.checkPassword(input.password);
     const pw = input.password !== undefined && input.password !== null && input.password !== '__keep__' ? String(this.vault.reveal(String(input.password))) : saved ? this.passwordOf(saved) : '';
     const t0 = Date.now();
@@ -435,7 +442,7 @@ class MysqlPanel {
     if (!list.every((p) => PRIVS.includes(p))) throw httpError(400, 'Unknown privilege');
     const sql = revoke ? `REVOKE ${list.join(', ')} ON ${this.scope(database, table)} FROM ${this.acct(user, host)}` : `GRANT ${list.join(', ')} ON ${this.scope(database, table)} TO ${this.acct(user, host)}${grantOption ? ' WITH GRANT OPTION' : ''}`;
     await this.q(id, sql);
-    if (!revoke || true) await this.q(id, 'FLUSH PRIVILEGES').catch(() => {});
+    await this.q(id, 'FLUSH PRIVILEGES').catch(() => {});
   }
 }
 
