@@ -19,6 +19,50 @@ function cfpNewProjectDialog(s, done) {
   });
 }
 
+/** Upload a built site (a folder, or several files) as a new deployment. Files go to the panel one at a time, then the panel sends them to Cloudflare. */
+function cfpUploadDialog(s, project, done) {
+  const folder = h('input', { type: 'file', webkitdirectory: true, multiple: true, 'aria-label': 'Site folder' });
+  const files = h('input', { type: 'file', multiple: true, 'aria-label': 'Site files' });
+  const branch = h('input', { value: project.productionBranch || 'main', 'aria-label': 'Branch' });
+  const info = h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '8px 0' } }, 'Choose the folder that holds index.html (for example dist, build or out).');
+  const err = h('div', { class: 'alert crit hidden', role: 'alert' });
+  const go = h('button', { class: 'primary', disabled: true, cmd: 'panel: sends the files to Cloudflare Pages as a new deployment. The branch decides production (the production branch) or a preview' }, 'Upload and deploy');
+  let picked = [];
+  const pick = (list) => {
+    const arr = [...list];
+    const top = arr.length && arr.every((f) => (f.webkitRelativePath || '').includes('/')) ? arr[0].webkitRelativePath.split('/')[0] : '';
+    // a chosen folder arrives as "dist/index.html": drop the folder's own name so index.html sits at the site root
+    picked = arr.map((f) => ({ f, path: top ? f.webkitRelativePath.slice(top.length + 1) : f.name })).filter((x) => x.path && !/(^|\/)(\.git|node_modules|\.DS_Store)(\/|$)/.test(x.path));
+    const bytes = picked.reduce((n, x) => n + x.f.size, 0);
+    info.textContent = picked.length ? `${picked.length} file${picked.length === 1 ? '' : 's'}, ${(bytes / 1048576).toFixed(1)} MB${picked.some((x) => x.path === 'index.html') ? '' : '. There is no index.html at the top of this selection.'}` : 'Nothing selected';
+    go.disabled = !picked.length;
+  };
+  folder.addEventListener('change', () => { files.value = ''; pick(folder.files); });
+  files.addEventListener('change', () => { folder.value = ''; pick(files.files); });
+  const close = modal(`${project.name}: upload a site`, h('div', {}, err,
+    dnsField('Site folder', folder, 'Pick the built site folder. A _headers or _redirects file in it is used as the site settings.'), dnsField('…or individual files', files),
+    dnsField('Branch', branch, `Deploys to production when it is ${project.productionBranch || 'the production branch'}, otherwise to a preview.`), info,
+    h('div', { class: 'actions' }, h('button', { onclick: () => close() }, 'Cancel'), go)));
+  go.onclick = act(go, async () => {
+    err.classList.add('hidden');
+    let id = null;
+    try {
+      id = (await api('/api/pages/upload/start', { method: 'POST', body: {} })).id;
+      let n = 0;
+      for (const x of picked) {
+        info.textContent = `Sending ${++n} of ${picked.length}: ${x.path}`;
+        await api(`/api/pages/upload/file?id=${id}&path=${encodeURIComponent(x.path)}`, { method: 'POST', raw: x.f });
+      }
+      info.textContent = 'Uploading to Cloudflare…';
+      const r = await api('/api/pages/upload/publish', { method: 'POST', body: { id, account: s.account, cf: s.cf, project: project.name, branch: branch.value.trim() } });
+      id = null; close(); toast(`Deployed ${r.files} file${r.files === 1 ? '' : 's'} (${r.uploaded} new)`); done();
+    } catch (e) {
+      if (id) api(`/api/pages/upload?id=${id}`, { method: 'DELETE' }).catch(() => {});
+      err.textContent = e.message; err.classList.remove('hidden'); info.textContent = '';
+    }
+  });
+}
+
 function cfpDeploymentsDialog(s, project) {
   const box = h('div', {});
   const load = async () => {
@@ -88,6 +132,7 @@ function pageCfPages() {
           h('button', { class: 'sm', onclick: () => cfpDeploymentsDialog(s, p) }, 'Deployments'),
           h('button', { class: 'sm', onclick: () => cfpDomainsDialog(s, p, reload) }, 'Domains'),
           actionMenu([
+            { label: 'Upload a site', cmd: 'panel: sends a folder of files to Cloudflare Pages as a new deployment', onclick: () => cfpUploadDialog(s, p, reload) },
             p.git ? { label: 'Build now', cmd: 'panel: starts a new build from the connected Git repository', onclick: async () => { try { await api('/api/pages/deploy', { method: 'POST', body: { account: s.account, cf: s.cf, project: p.name } }); toast('Build started'); reload(); } catch (e) { fail(e); } } } : null,
             { label: 'Delete project', cls: 'danger', cmd: 'panel: deletes the project and all its deployments at Cloudflare', onclick: async () => {
               if (!(await confirmDialog('Delete project', `Delete ${p.name} and all of its deployments at Cloudflare? Its custom domains stop working.`, 'Delete'))) return;

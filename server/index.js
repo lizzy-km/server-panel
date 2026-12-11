@@ -964,6 +964,45 @@ function createApp(overrides = {}) {
   route('POST', '/api/pages/retry', 'admin', async (ctx) => { const b = await readJson(ctx.req); const r = await (pagesOn(), dnsm.pages(b.account)).retry(b.cf, b.project, b.id); note(ctx, 'pages_retry', b.project); return r; });
   route('POST', '/api/pages/rollback', 'admin', async (ctx) => { const b = await readJson(ctx.req); const r = await (pagesOn(), dnsm.pages(b.account)).rollback(b.cf, b.project, b.id); note(ctx, 'pages_rollback', b.project); return r; });
   route('DELETE', '/api/pages/deployments', 'admin', async (ctx) => { const { pages, cf, project } = pg(ctx); await pages.deleteDeployment(cf, project, q(ctx, 'id')); note(ctx, 'pages_deployment_delete', project); return { ok: true }; });
+  // Direct upload: files are staged one request each in a temporary folder, then published in one go.
+  const stages = new Map(); // id -> { dir, bytes, files, owner, at }
+  const dropStage = (id) => { const s = stages.get(id); if (s) { stages.delete(id); fs.rm(s.dir, { recursive: true, force: true }, () => {}); } };
+  const sweepStages = setInterval(() => { for (const [id, s] of stages) if (Date.now() - s.at > 3600 * 1000) dropStage(id); }, 600000); sweepStages.unref();
+  const stageOf = (ctx, id) => { const s = stages.get(String(id || '')); if (!s || s.owner !== ctx.user.username) throw httpError(404, 'Upload not found (it may have expired). Start again.'); s.at = Date.now(); return s; };
+  route('POST', '/api/pages/upload/start', 'admin', async (ctx) => {
+    pagesOn();
+    if (stages.size >= 5) throw httpError(429, 'Too many uploads are in progress. Try again in a moment.');
+    const id = require('crypto').randomBytes(12).toString('hex');
+    stages.set(id, { dir: fs.mkdtempSync(path.join(os.tmpdir(), 'panel-pages-')), bytes: 0, files: 0, owner: ctx.user.username, at: Date.now() });
+    return { id };
+  });
+  route('POST', '/api/pages/upload/file', 'admin', async (ctx) => {
+    pagesOn();
+    const s = stageOf(ctx, q(ctx, 'id'));
+    const rel = path.posix.normalize(String(q(ctx, 'path') || '').replace(/\\/g, '/')).replace(/^\/+/, '');
+    if (!rel || rel === '.' || rel.startsWith('../') || rel.includes('\0') || rel.length > 400) throw httpError(400, 'Invalid file path');
+    if (s.files >= 20000) throw httpError(400, 'Too many files (Cloudflare Pages allows 20,000)');
+    const dest = path.join(s.dir, rel);
+    if (!dest.startsWith(s.dir + path.sep)) throw httpError(400, 'Invalid file path');
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    let size = 0; const limit = 25 * 1024 * 1024;
+    await new Promise((resolve, reject) => {
+      const out = fs.createWriteStream(dest);
+      ctx.req.on('data', (c) => { size += c.length; if (size > limit || s.bytes + size > config.maxUploadBytes) { reject(httpError(413, size > limit ? `${rel} is larger than 25 MiB (a Cloudflare Pages limit)` : 'The site is larger than the panel upload limit (PANEL_MAX_UPLOAD_MB)')); out.destroy(); ctx.req.unpipe(out); } });
+      ctx.req.pipe(out); out.on('finish', resolve); out.on('error', reject); ctx.req.on('error', reject);
+    }).catch((e) => { fs.rmSync(dest, { force: true }); throw e; });
+    s.bytes += size; s.files += 1;
+    return { ok: true, files: s.files, bytes: s.bytes };
+  });
+  route('POST', '/api/pages/upload/publish', 'admin', async (ctx) => {
+    pagesOn();
+    const b = await readJson(ctx.req); const s = stageOf(ctx, b.id);
+    try {
+      const r = await dnsm.pages(b.account).uploadDeployment(b.cf, b.project, s.dir, b.branch);
+      note(ctx, 'pages_upload', `${b.project}: ${r.files} file(s), ${r.uploaded} new`); return r;
+    } finally { dropStage(String(b.id)); }
+  });
+  route('DELETE', '/api/pages/upload', 'admin', async (ctx) => { stageOf(ctx, q(ctx, 'id')); dropStage(q(ctx, 'id')); return { ok: true }; });
   route('GET', '/api/pages/domains', 'admin', async (ctx) => { const { pages, cf, project } = pg(ctx); return { domains: await pages.domains(cf, project) }; });
   route('POST', '/api/pages/domains', 'admin', async (ctx) => { const b = await readJson(ctx.req); const r = await (pagesOn(), dnsm.pages(b.account)).addDomain(b.cf, b.project, b.domain); note(ctx, 'pages_domain_add', `${b.project}: ${r.name}`); return r; });
   route('DELETE', '/api/pages/domains', 'admin', async (ctx) => { const { pages, cf, project } = pg(ctx); await pages.deleteDomain(cf, project, q(ctx, 'domain')); note(ctx, 'pages_domain_remove', `${project}: ${q(ctx, 'domain')}`); return { ok: true }; });
