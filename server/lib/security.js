@@ -117,7 +117,8 @@ class SecurityManager {
 
   // ------------------------------------------------------------------ firewall
 
-  fwScript(host, body) { return `set -u\n${PRIV}\nUSE_SUDO=${host.useSudo ? 1 : 0}\n${body}`; }
+  // -e: the first failing command stops the script and its error is shown (the panel used to report "ok" whatever happened)
+  fwScript(host, body) { return `set -euo pipefail\n${PRIV}\nUSE_SUDO=${host.useSudo ? 1 : 0}\n${body}`; }
 
   async firewall(serverId, action, { port, proto = 'tcp', service, rule } = {}) {
     const host = this.hostOf(serverId);
@@ -130,13 +131,15 @@ class SecurityManager {
       return r;
     };
     if (action === 'install' || action === 'enable') {
-      // SSH (and the panel's own connection port) are opened BEFORE the firewall starts, so enabling it cannot cut the panel off
-      const ports = [...keep].map((p) => `priv firewall-cmd --permanent --add-port=${p}/tcp >/dev/null`).join('\n');
+      // firewall-cmd needs the daemon running, so it is started first; SSH (and the panel's own connection port) are then opened in the running
+      // rules right away (no --permanent) AND saved, so the window in which a non-default SSH port is closed is a fraction of a second
+      const ports = [...keep].map((p) => `priv firewall-cmd --add-port=${p}/tcp >/dev/null\npriv firewall-cmd --permanent --add-port=${p}/tcp >/dev/null`).join('\n');
       await run(`command -v firewall-cmd >/dev/null 2>&1 || priv dnf -y install firewalld
 priv systemctl enable firewalld
 priv systemctl start firewalld
 ${ports}
-priv firewall-cmd --permanent --add-service=http >/dev/null; priv firewall-cmd --permanent --add-service=https >/dev/null
+priv firewall-cmd --permanent --add-service=http >/dev/null
+priv firewall-cmd --permanent --add-service=https >/dev/null
 priv firewall-cmd --reload >/dev/null
 echo ok`, 900000);
       return { ok: true };
@@ -188,7 +191,7 @@ echo ok`, 900000);
       void r;
       return { ok: true };
     }
-    if (action === 'disable') { await run(`priv rm -f ${shq(this.config.fail2banJailDir + '/panel.local')}\npriv systemctl restart fail2ban\necho ok`); return { ok: true }; }
+    if (action === 'disable') { await run(`priv rm -f ${shq(this.config.fail2banJailDir + '/panel.local')}\npriv systemctl restart fail2ban || true # not installed: nothing to restart\necho ok`); return { ok: true }; }
     if (action === 'unban') {
       if (!IP_RE.test(String(ip || ''))) throw httpError(400, 'Invalid IP address');
       await run(`priv fail2ban-client set sshd unbanip ${shq(ip)}\necho ok`);
@@ -210,7 +213,7 @@ priv sed -i -E 's/^(upgrade_type)[[:space:]]*=.*/\\1 = ${type}/; s/^(apply_updat
 priv systemctl enable dnf-automatic.timer
 priv systemctl start dnf-automatic.timer
 echo ok`
-      : action === 'disable' ? 'priv systemctl stop dnf-automatic.timer\npriv systemctl disable dnf-automatic.timer\necho ok' : null;
+      : action === 'disable' ? 'priv systemctl stop dnf-automatic.timer || true\npriv systemctl disable dnf-automatic.timer || true # not installed: already off\necho ok' : null;
     if (!body) throw httpError(400, 'Unknown action');
     const r = await host.run('bash', ['-s'], { stdin: this.fwScript(host, body), timeout: 900000 });
     if (!r.ok) throw httpError(400, (r.stderr || r.stdout).trim().split('\n').slice(-2).join(' ') || 'Could not change automatic updates');
