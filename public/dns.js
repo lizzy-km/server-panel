@@ -15,7 +15,7 @@ function dnsConnectDialog(done) {
   const close = modal('Connect Cloudflare', h('div', {}, err,
     h('ol', { class: 'muted', style: { fontSize: '13px', paddingLeft: '18px', margin: '0 0 12px' } },
       h('li', {}, 'Open ', h('a', { href: 'https://dash.cloudflare.com/profile/api-tokens', target: '_blank', rel: 'noopener noreferrer' }, 'Cloudflare → My Profile → API Tokens ↗'), ' and press Create Token.'),
-      h('li', {}, 'Use the “Edit zone DNS” template, choose the domains, and add the permissions ', h('b', {}, 'Zone · Email Routing Rules · Edit'), ' and ', h('b', {}, 'Account · Email Routing Addresses · Edit'), ' if you want mail forwarding.'),
+      h('li', {}, 'Use the “Edit zone DNS” template, choose the domains (pick “All zones” so domains you add to Cloudflare later show up here; a token limited to specific zones never lists new ones), and add the permissions ', h('b', {}, 'Zone · Email Routing Rules · Edit'), ' and ', h('b', {}, 'Account · Email Routing Addresses · Edit'), ' if you want mail forwarding.'),
       h('li', {}, 'Copy the token (shown once) and paste it below.')),
     dnsField('API token', token, 'Never shown again. Only DNS records and Email Routing are touched.'), tokOpt.el, dnsField('Name (optional)', name),
     h('div', { class: 'actions' }, h('button', { onclick: () => close() }, 'Cancel'), go)), { wide: false });
@@ -292,7 +292,7 @@ function pageDns() {
     const draw = () => {
       const zone = zones.find((zz) => zz.id === sel.value);
       try { sessionStorage.setItem('dns.zone', sel.value); } catch { /* ignore */ }
-      if (!zone) { body.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'empty' }, 'No domains in this account yet. Add the domain in Cloudflare first.'))); return; }
+      if (!zone) { body.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'empty' }, 'No domains are listed for this account. Add the domain in Cloudflare first, then press Refresh. If it is already there, the API token may be limited to specific zones: create a token with Zone · Zone · Read and Zone · DNS · Edit for “All zones”.'))); return; }
       const s = { account: zone.account, zone: zone.id };
       const t = tabs([
         { id: 'records', label: 'DNS records', render: () => dnsRecordsTab(s) },
@@ -303,9 +303,14 @@ function pageDns() {
       body.replaceChildren(zone.status && zone.status !== 'active' ? h('div', { class: 'alert warn' }, `${zone.name} is “${zone.status}” at Cloudflare: change the nameservers at your registrar so records take effect.`) : null, ...errors.map((a) => h('div', { class: 'alert crit' }, `${a.account.name}: ${a.error} `, h('button', { class: 'sm', onclick: () => dnsAccountsDialog(accounts.map((x) => x.account), load) }, 'Manage accounts'))), t);
     };
     sel.addEventListener('change', draw);
-    head.replaceChildren(pageHeader('DNS & Email', 'Records, subdomains and mail forwarding for your domains', sel, h('button', { onclick: () => dnsAccountsDialog(accounts.map((a) => a.account), load) }, 'Accounts')));
+    const refresh = h('button', { cmd: 'panel: asks your DNS provider for the list of domains again (new domains appear without reloading the page)' }, 'Refresh');
+    refresh.onclick = act(refresh, async () => { await load(); toast(`${zones.length} domain${zones.length === 1 ? '' : 's'} listed`); });
+    head.replaceChildren(pageHeader('DNS & Email', `Records, subdomains and mail forwarding for your domains (${zones.length} listed)`, sel, refresh, h('button', { onclick: () => dnsAccountsDialog(accounts.map((a) => a.account), load) }, 'Accounts')));
     draw();
   }
   load().catch(fail);
+  // coming back to the tab (after adding a domain in Cloudflare) shows the new list without a manual reload
+  const onVisible = () => { if (!root.isConnected) { document.removeEventListener('visibilitychange', onVisible); return; } if (document.visibilityState === 'visible') load().catch(() => {}); };
+  document.addEventListener('visibilitychange', onVisible);
   return root;
 }
