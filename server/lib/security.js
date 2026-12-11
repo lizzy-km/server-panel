@@ -93,7 +93,7 @@ class SecurityManager {
     add('auto-updates', 'Automatic security updates', autoUpdates.enabled ? 'ok' : 'warn', autoUpdates.enabled ? 'On.' : 'Off: security fixes wait until someone updates by hand.', autoUpdates.enabled ? null : 'auto-updates');
     if (accounts.extraRoot.length) add('accounts-root', 'Extra accounts with root powers', 'bad', `${accounts.extraRoot.join(', ')} have user id 0 (the same power as root).`);
     if (accounts.emptyPassword.length) add('accounts-empty', 'Accounts without a password', 'bad', `${accounts.emptyPassword.join(', ')} have an empty password.`);
-    add('attacks', 'Login attempts in the last 24 hours', attacks.count > 500 ? 'warn' : 'ok', `${attacks.count} failed attempt(s)${attacks.top.length ? `; most from ${attacks.top.map((t) => `${t.ip} (${t.count})`).join(', ')}` : ''}.`);
+    add('attacks', 'Recent failed login attempts (last 24 h in the journal, or the last 5000 log lines)', attacks.count > 500 ? 'warn' : 'ok', `${attacks.count} failed attempt(s)${attacks.top.length ? `; most from ${attacks.top.map((t) => `${t.ip} (${t.count})`).join(', ')}` : ''}.`);
     return { ssh, firewall, fail2ban, autoUpdates, accounts, attacks, checks, me: o.me, client: o.client || '' };
   }
 

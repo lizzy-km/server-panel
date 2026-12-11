@@ -100,7 +100,7 @@ class LocalHost extends BaseHost {
           ok: !err,
           code: err ? (typeof err.code === 'number' ? err.code : null) : 0,
           missing: !!err && err.code === 'ENOENT',
-          timedOut: !!err && err.killed === true,
+          timedOut: !!err && err.killed === true && err.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
           stdout: String(stdout || ''),
           stderr: String(stderr || (err && err.code === 'ENOENT' ? `${cmd}: not found` : '')),
         });
@@ -254,14 +254,13 @@ class SshHost extends BaseHost {
 
   // limit concurrent channels (sshd defaults to MaxSessions 10)
   async slot(fn) {
-    if (this.active >= 6) await new Promise((r) => this.queue.push(r));
-    this.active += 1;
+    if (this.active >= 6) await new Promise((r) => this.queue.push(r)); // the finishing call hands its slot over, so the limit is never exceeded
+    else this.active += 1;
     this.lastUsed = Date.now();
     try { return await fn(); } finally {
-      this.active -= 1;
       this.lastUsed = Date.now();
       const next = this.queue.shift();
-      if (next) next();
+      if (next) next(); else this.active -= 1;
     }
   }
 

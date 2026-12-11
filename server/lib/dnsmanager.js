@@ -117,6 +117,7 @@ class DnsManager {
       site = await this.domains.create(serverId, { domain: fqdn, upstream }, user);
     } catch (e) {
       if (created) await p.deleteRecord(zoneId, created.id).catch(() => {});
+      if (created) for (const r of existing) await p.createRecord(zoneId, { type: r.type, name: r.name, content: r.content, ttl: r.ttl || 1, proxied: !!r.proxied }).catch(() => {}); // put back what 'replace' removed
       throw e;
     }
     return { fqdn, record: kept || created, recordKept: !!kept, replaced: !kept ? existing.length : 0, site };

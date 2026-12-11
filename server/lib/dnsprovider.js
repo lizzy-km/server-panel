@@ -5,7 +5,7 @@
  * A provider is an object with the same small surface, so another one (a self-hosted PowerDNS, Postfix aliases …) can be added
  * without touching the panel:
  *   verify()                       -> { ok, detail }
- *   zones()                        -> [{ id, name, status, accountId }]
+ *   zones()                        -> [{ id, name, status, accountId, zoneName?, nameServers? }]
  *   records(zoneId)                -> [{ id, type, name, content, ttl, proxied, priority, comment }]
  *   createRecord(zoneId, rec) / updateRecord(zoneId, id, rec) / deleteRecord(zoneId, id)
  *   mail (optional)                -> { status, enable, rules, saveRule, deleteRule, catchAll, saveCatchAll, addresses, addAddress, deleteAddress }

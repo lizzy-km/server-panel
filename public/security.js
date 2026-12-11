@@ -117,7 +117,7 @@ function pageSecurity() {
       au.enabled ? h('button', { cmd: 'systemctl disable --now dnf-automatic.timer', onclick: () => post('/api/security/auto-updates', { action: 'disable' }, 'Automatic updates are off') }, 'Turn off') : h('button', { class: 'primary', cmd: fixCmds['auto-updates'], onclick: fixes['auto-updates'] }, 'Turn on'));
 
     // ---- attacks
-    const atk = h('div', { class: 'card' }, h('h2', {}, 'Recent login attempts (24 h)'), h('div', {}, `${s.attacks.count} failed attempt(s).`),
+    const atk = h('div', { class: 'card' }, h('h2', {}, 'Recent login attempts'), h('div', {}, `${s.attacks.count} failed attempt(s).`),
       s.attacks.count > 20 && !(f2.active && f2.jail) ? h('div', { class: 'alert warn', style: { margin: '8px 0' } }, 'Many failed logins and nothing blocks them. Turn on login blocking (fail2ban) on this tab.') : null,
       s.attacks.top.length ? dataTable({ columns: [{ key: 'ip', label: 'Address', render: (x) => h('span', {}, h('span', { class: 'mono' }, x.ip), f2.banned.includes(x.ip) ? h('span', { class: 'badge ok', style: { marginLeft: '8px' } }, 'blocked now') : null) }, { key: 'count', label: 'Attempts', num: true }], rows: s.attacks.top, empty: '' }) : null);
 

@@ -23,7 +23,7 @@ function parseMetadata(text) {
   const az = m['placement/availability-zone'];
   return {
     instanceId: m['instance-id'], instanceType: m['instance-type'], availabilityZone: az,
-    region: az ? az.replace(/[a-z]$/, '') : null, localIp: m['local-ipv4'], publicIp: m['public-ipv4'], amiId: m['ami-id'],
+    region: az ? (az.match(/^[a-z]{2,}(?:-[a-z]+)+-\d+/) || [az.replace(/[a-z]$/, '')])[0] : null, // Local Zones (us-west-2-lax-1a) belong to their parent region, localIp: m['local-ipv4'], publicIp: m['public-ipv4'], amiId: m['ami-id'],
   };
 }
 
