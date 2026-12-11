@@ -238,3 +238,11 @@ test('an account-owned token (its /user/tokens/verify answers 403) can still be 
   const p = new CloudflareProvider(TOKEN, { base: `http://127.0.0.1:${cfPort}`, fetch: async () => new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }), { status: 403 }) });
   await assert.rejects(() => p.zones(), (e) => e.status === 403 && /code 10000/.test(e.message) && /GET \/zones/.test(e.message) && /Zone . Zone . Read/.test(e.message));
 });
+
+test('a 403 names the permission that call needs (Email Routing differs from DNS)', async () => {
+  const { CloudflareProvider } = require('../server/lib/dnsprovider');
+  const p = new CloudflareProvider(TOKEN, { base: 'http://x', fetch: async () => new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }), { status: 403 }) });
+  await assert.rejects(() => p.call('GET', '/accounts/abc123/email/routing/addresses?per_page=100'), (e) => /Account . Email Routing Addresses . Edit/.test(e.message) && /accounts\/<id>\/email/.test(e.message) && !/abc123/.test(e.message));
+  await assert.rejects(() => p.call('GET', '/zones/z9/email/routing'), (e) => /Zone . Email Routing Rules . Edit/.test(e.message));
+  await assert.rejects(() => p.call('POST', '/zones/z9/dns_records', {}), (e) => /Zone . DNS . Edit/.test(e.message));
+});

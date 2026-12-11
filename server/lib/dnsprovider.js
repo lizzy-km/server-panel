@@ -95,7 +95,15 @@ class CloudflareProvider {
       const err = j && j.errors && j.errors[0];
       const msg = err ? `${err.message}${err.code ? ` (code ${err.code})` : ''}` : `HTTP ${res.status}`;
       if (res.status === 401) throw httpError(400, 'Cloudflare rejected the API token. Create a new one and connect again.');
-      if (res.status === 403) throw httpError(403, `The token does not have permission for this: ${msg} on ${method} ${p.split('?')[0].replace(/\/zones\/[^/]+/, '/zones/<id>')}. Edit the token in Cloudflare: it needs “Zone · Zone · Read” and “Zone · DNS · Edit” for the domain (or all zones).`);
+      if (res.status === 403) {
+        const path = p.split('?')[0].replace(/\/(zones|accounts)\/[^/]+/, '/$1/<id>');
+        // say which permission THIS call needs: the generic "Zone / DNS" advice is wrong for Email Routing
+        const need = /\/accounts\/<id>\/email\/routing\/addresses/.test(path) ? '“Account · Email Routing Addresses · Edit” (resource: this account)'
+          : /\/email\/routing/.test(path) ? '“Zone · Email Routing Rules · Edit” for the domain (or all zones)'
+          : /\/dns_records/.test(path) && method !== 'GET' ? '“Zone · DNS · Edit” for the domain (or all zones)'
+          : '“Zone · Zone · Read” and “Zone · DNS · Edit” for the domain (or all zones)';
+        throw httpError(403, `The token does not have permission for this: ${msg} on ${method} ${path}. Edit the token in Cloudflare and add ${need}.`);
+      }
       throw httpError(res.status >= 500 ? 502 : 400, `Cloudflare: ${msg}`);
     }
     return raw ? j : j.result;
