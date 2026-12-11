@@ -273,3 +273,15 @@ test('Cloudflare Pages: accounts, projects, deployments, domains through the pan
   assert.equal((await call(admin, 'DELETE', `/api/pages/projects?${base}&project=site-one&confirm=site-one`)).status, 200);
   assert.equal((await call(admin, 'GET', `/api/pages/projects?${base}`)).json.projects.length, 0);
 });
+
+test('Cloudflare Pages can be hidden with PANEL_CF_PAGES=false', async () => {
+  const acc = app.dnsm.accounts[0].id;
+  app.config.cloudflarePages = false;
+  try {
+    assert.equal((await call(admin, 'GET', '/api/pages/accounts')).status, 404);
+    assert.equal((await call(admin, 'GET', `/api/pages/projects?account=${acc}&cf=acc1`)).status, 404);
+    assert.equal((await call(admin, 'POST', '/api/pages/projects', { account: acc, cf: 'acc1', name: 'x' })).status, 404);
+    assert.equal((await call(admin, 'GET', '/api/session')).json.features.cloudflarePages, false);
+  } finally { app.config.cloudflarePages = true; }
+  assert.equal((await call(admin, 'GET', '/api/pages/accounts')).status, 200);
+});

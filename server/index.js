@@ -169,7 +169,7 @@ function createApp(overrides = {}) {
     setupRequired: auth.needsSetup(),
     setupHelp: auth.needsSetup() ? runtimeHow : undefined,
     user: ctx.user ? auth.publicUser(ctx.user) : null,
-    features: { exec: config.enableExec, local: config.enableLocal, vault: vault.source, stateless: config.stateless, loginless: !!config.loginless },
+    features: { exec: config.enableExec, local: config.enableLocal, vault: vault.source, stateless: config.stateless, loginless: !!config.loginless, cloudflarePages: config.cloudflarePages !== false },
     state: config.stateless ? { loaded: hasState(ctx.token), mine: hasState(ctx.token) } : undefined,
     version: appVersion,
   });
@@ -943,11 +943,12 @@ function createApp(overrides = {}) {
     return dnsm.health(domain, { serverIps: await domains.serverIps(ctx.srv.id), zoneNameServers, mailEnabled });
   });
   // Cloudflare Pages: ?account=<panel DNS account>&cf=<Cloudflare account id>&project=<name>
-  const pg = (ctx) => ({ pages: dnsm.pages(q(ctx, 'account')), cf: q(ctx, 'cf'), project: q(ctx, 'project') });
-  route('GET', '/api/pages/accounts', 'admin', async () => ({ accounts: await dnsm.pagesAccounts() }));
+  const pagesOn = () => { if (config.cloudflarePages === false) throw httpError(404, 'Not found'); };
+  const pg = (ctx) => ({ pages: (pagesOn(), dnsm.pages(q(ctx, 'account'))), cf: q(ctx, 'cf'), project: q(ctx, 'project') });
+  route('GET', '/api/pages/accounts', 'admin', async () => { pagesOn(); return { accounts: await dnsm.pagesAccounts() }; });
   route('GET', '/api/pages/projects', 'admin', async (ctx) => { const { pages, cf } = pg(ctx); return { projects: await pages.projects(cf) }; });
   route('POST', '/api/pages/projects', 'admin', async (ctx) => {
-    const b = await readJson(ctx.req); const r = await dnsm.pages(b.account).createProject(b.cf, b);
+    const b = await readJson(ctx.req); const r = await (pagesOn(), dnsm.pages(b.account)).createProject(b.cf, b);
     note(ctx, 'pages_project_create', r.name); return r;
   });
   route('DELETE', '/api/pages/projects', 'admin', async (ctx) => {
@@ -957,14 +958,14 @@ function createApp(overrides = {}) {
   });
   route('GET', '/api/pages/deployments', 'admin', async (ctx) => { const { pages, cf, project } = pg(ctx); return { deployments: await pages.deployments(cf, project) }; });
   route('POST', '/api/pages/deploy', 'admin', async (ctx) => {
-    const b = await readJson(ctx.req); const r = await dnsm.pages(b.account).deploy(b.cf, b.project, b.branch);
+    const b = await readJson(ctx.req); const r = await (pagesOn(), dnsm.pages(b.account)).deploy(b.cf, b.project, b.branch);
     note(ctx, 'pages_deploy', `${b.project}${b.branch ? ' @ ' + b.branch : ''}`); return r;
   });
-  route('POST', '/api/pages/retry', 'admin', async (ctx) => { const b = await readJson(ctx.req); const r = await dnsm.pages(b.account).retry(b.cf, b.project, b.id); note(ctx, 'pages_retry', b.project); return r; });
-  route('POST', '/api/pages/rollback', 'admin', async (ctx) => { const b = await readJson(ctx.req); const r = await dnsm.pages(b.account).rollback(b.cf, b.project, b.id); note(ctx, 'pages_rollback', b.project); return r; });
+  route('POST', '/api/pages/retry', 'admin', async (ctx) => { const b = await readJson(ctx.req); const r = await (pagesOn(), dnsm.pages(b.account)).retry(b.cf, b.project, b.id); note(ctx, 'pages_retry', b.project); return r; });
+  route('POST', '/api/pages/rollback', 'admin', async (ctx) => { const b = await readJson(ctx.req); const r = await (pagesOn(), dnsm.pages(b.account)).rollback(b.cf, b.project, b.id); note(ctx, 'pages_rollback', b.project); return r; });
   route('DELETE', '/api/pages/deployments', 'admin', async (ctx) => { const { pages, cf, project } = pg(ctx); await pages.deleteDeployment(cf, project, q(ctx, 'id')); note(ctx, 'pages_deployment_delete', project); return { ok: true }; });
   route('GET', '/api/pages/domains', 'admin', async (ctx) => { const { pages, cf, project } = pg(ctx); return { domains: await pages.domains(cf, project) }; });
-  route('POST', '/api/pages/domains', 'admin', async (ctx) => { const b = await readJson(ctx.req); const r = await dnsm.pages(b.account).addDomain(b.cf, b.project, b.domain); note(ctx, 'pages_domain_add', `${b.project}: ${r.name}`); return r; });
+  route('POST', '/api/pages/domains', 'admin', async (ctx) => { const b = await readJson(ctx.req); const r = await (pagesOn(), dnsm.pages(b.account)).addDomain(b.cf, b.project, b.domain); note(ctx, 'pages_domain_add', `${b.project}: ${r.name}`); return r; });
   route('DELETE', '/api/pages/domains', 'admin', async (ctx) => { const { pages, cf, project } = pg(ctx); await pages.deleteDomain(cf, project, q(ctx, 'domain')); note(ctx, 'pages_domain_remove', `${project}: ${q(ctx, 'domain')}`); return { ok: true }; });
   route('GET', '/api/mail', 'admin', async (ctx) => dnsm.mailState(...dnsQ(ctx)));
   route('POST', '/api/mail/enable', 'admin', async (ctx) => { const b = await readJson(ctx.req); const r = await dnsm.enableMail(b.account, b.zone); note(ctx, 'mail_enable', b.zone); return r; });
