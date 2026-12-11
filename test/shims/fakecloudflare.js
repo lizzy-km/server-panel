@@ -35,6 +35,33 @@ function startFakeCloudflare(TOKEN, state) {
         if (p === '/accounts/acc1/email/routing/addresses' && req.method === 'POST') { const a = { id: 'a' + cfState.seq++, email: b.email, verified: false }; cfState.addresses.push(a); return send(200, a); }
         const ar = p.match(/^\/accounts\/acc1\/email\/routing\/addresses\/(\w+)$/);
         if (ar && req.method === 'DELETE') { cfState.addresses = cfState.addresses.filter((a) => a.id !== ar[1]); return send(200, {}); }
+        if (p === '/accounts') return send(200, [{ id: 'acc1', name: 'My Account' }], { result_info: { total_pages: 1 } });
+        const pm = p.match(/^\/accounts\/acc1\/pages\/projects(?:\/([\w-]+))?(?:\/(deployments|domains)(?:\/([\w.-]+))?(?:\/(retry|rollback))?)?$/);
+        if (pm) {
+          const pages = cfState.pages || (cfState.pages = { projects: [], deployments: {}, domains: {} });
+          const [, name, sec, sid, action] = pm;
+          if (!name) {
+            if (req.method === 'GET') return send(200, pages.projects, { result_info: { total_pages: 1 } });
+            const pr = { name: b.name, subdomain: b.name + '.pages.dev', production_branch: b.production_branch, domains: [b.name + '.pages.dev'], created_on: '2026-01-01T00:00:00Z' }; pages.projects.push(pr); return send(200, pr);
+          }
+          const pr = pages.projects.find((x) => x.name === name); if (!pr) return send(404, 'Project not found');
+          if (!sec) { if (req.method === 'DELETE') { pages.projects = pages.projects.filter((x) => x !== pr); return send(200, null); } return send(200, pr); }
+          const dep = (id, extra = {}) => ({ id, environment: 'production', url: `https://${id}.${name}.pages.dev`, created_on: '2026-01-02T00:00:00Z', latest_stage: { name: 'deploy', status: 'success' }, deployment_trigger: { metadata: { branch: b && b.branch || 'main', commit_hash: 'abcdef1234567', commit_message: 'm' } }, ...extra });
+          if (sec === 'deployments') {
+            const list = pages.deployments[name] || (pages.deployments[name] = [dep('d1')]);
+            if (!sid && req.method === 'GET') return send(200, list, { result_info: { total_pages: 1 } });
+            if (!sid) { const d = dep('d' + cfState.seq++); list.push(d); return send(200, d); }
+            const d = list.find((x) => x.id === sid); if (!d) return send(404, 'no deployment');
+            if (action) return send(200, dep('d' + cfState.seq++, { rolledFrom: sid, action }));
+            if (req.method === 'DELETE') { pages.deployments[name] = list.filter((x) => x !== d); return send(200, null); }
+          }
+          if (sec === 'domains') {
+            const list = pages.domains[name] || (pages.domains[name] = []);
+            if (!sid && req.method === 'GET') return send(200, list, { result_info: { total_pages: 1 } });
+            if (!sid) { const d = { name: b.name, status: 'pending' }; list.push(d); return send(200, d); }
+            pages.domains[name] = list.filter((x) => x.name !== sid); return send(200, null);
+          }
+        }
         return send(404, 'Not found: ' + p);
       });
     });

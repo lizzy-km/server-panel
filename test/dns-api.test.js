@@ -246,3 +246,30 @@ test('a 403 names the permission that call needs (Email Routing differs from DNS
   await assert.rejects(() => p.call('GET', '/zones/z9/email/routing'), (e) => /Zone . Email Routing Rules . Edit/.test(e.message));
   await assert.rejects(() => p.call('POST', '/zones/z9/dns_records', {}), (e) => /Zone . DNS . Edit/.test(e.message));
 });
+
+test('Cloudflare Pages: accounts, projects, deployments, domains through the panel API', async () => {
+  const acc = (await call(admin, 'POST', '/api/dns/accounts', { provider: 'cloudflare', token: TOKEN, name: 'pg' })).json.account.id;
+  const a = await call(admin, 'GET', '/api/pages/accounts');
+  assert.equal(a.status, 200);
+  const cfAcc = a.json.accounts.find((x) => x.account.id === acc).cf.find((c) => c.id === 'acc1');
+  assert.equal(cfAcc.name, 'My Account');
+  const base = `account=${acc}&cf=acc1`;
+  assert.equal((await call(viewer, 'GET', `/api/pages/projects?${base}`)).status, 403);
+  assert.equal((await call(admin, 'POST', '/api/pages/projects', { account: acc, cf: 'acc1', name: 'Bad Name!' })).status, 400);
+  const made = await call(admin, 'POST', '/api/pages/projects', { account: acc, cf: 'acc1', name: 'site-one', productionBranch: 'main' });
+  assert.equal(made.status, 200); assert.equal(made.json.productionBranch, 'main');
+  assert.deepEqual((await call(admin, 'GET', `/api/pages/projects?${base}`)).json.projects.map((p) => p.name), ['site-one']);
+  const deps = (await call(admin, 'GET', `/api/pages/deployments?${base}&project=site-one`)).json.deployments;
+  assert.equal(deps[0].commit, 'abcdef12');
+  assert.equal((await call(admin, 'POST', '/api/pages/deploy', { account: acc, cf: 'acc1', project: 'site-one', branch: 'dev' })).json.branch, 'dev');
+  assert.equal((await call(admin, 'POST', '/api/pages/rollback', { account: acc, cf: 'acc1', project: 'site-one', id: 'd1' })).status, 200);
+  assert.equal((await call(admin, 'POST', '/api/pages/retry', { account: acc, cf: 'acc1', project: 'site-one', id: 'd1' })).status, 200);
+  assert.equal((await call(admin, 'DELETE', `/api/pages/deployments?${base}&project=site-one&id=d1`)).status, 200);
+  assert.equal((await call(admin, 'POST', '/api/pages/domains', { account: acc, cf: 'acc1', project: 'site-one', domain: 'not a domain' })).status, 400);
+  assert.equal((await call(admin, 'POST', '/api/pages/domains', { account: acc, cf: 'acc1', project: 'site-one', domain: 'WWW.Example.com' })).json.name, 'www.example.com');
+  assert.equal((await call(admin, 'GET', `/api/pages/domains?${base}&project=site-one`)).json.domains.length, 1);
+  assert.equal((await call(admin, 'DELETE', `/api/pages/domains?${base}&project=site-one&domain=www.example.com`)).status, 200);
+  assert.equal((await call(admin, 'DELETE', `/api/pages/projects?${base}&project=site-one&confirm=nope`)).status, 400);
+  assert.equal((await call(admin, 'DELETE', `/api/pages/projects?${base}&project=site-one&confirm=site-one`)).status, 200);
+  assert.equal((await call(admin, 'GET', `/api/pages/projects?${base}`)).json.projects.length, 0);
+});

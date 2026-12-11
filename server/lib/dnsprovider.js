@@ -77,6 +77,7 @@ class CloudflareProvider {
     this.base = (opts.base || 'https://api.cloudflare.com/client/v4').replace(/\/+$/, '');
     this.accounts = new Map(); // zone id -> account id, filled by zones()
     this.mail = new CloudflareMail(this);
+    this.pages = new CloudflarePages(this);
   }
 
   async call(method, p, body, { raw = false } = {}) {
@@ -99,6 +100,7 @@ class CloudflareProvider {
         const path = p.split('?')[0].replace(/\/(zones|accounts)\/[^/]+/, '/$1/<id>');
         // say which permission THIS call needs: the generic "Zone / DNS" advice is wrong for Email Routing
         const need = /\/accounts\/<id>\/email\/routing\/addresses/.test(path) ? '“Account · Email Routing Addresses · Edit” (resource: this account)'
+          : /\/pages\//.test(path) ? '“Account · Cloudflare Pages · Edit” (resource: this account)'
           : /\/email\/routing/.test(path) ? '“Zone · Email Routing Rules · Edit” for the domain (or all zones)'
           : /\/dns_records/.test(path) && method !== 'GET' ? '“Zone · DNS · Edit” for the domain (or all zones)'
           : '“Zone · Zone · Read” and “Zone · DNS · Edit” for the domain (or all zones)';
@@ -217,8 +219,70 @@ class CloudflareMail {
   }
 }
 
+const PAGE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,56}[a-z0-9]$|^[a-z0-9]$/;
+const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/;
+const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Cloudflare Pages (account level): projects, deployments and custom domains. Needs the token permission "Account · Cloudflare Pages · Edit". */
+class CloudflarePages {
+  constructor(p) { this.p = p; }
+  base(acc) { if (!ID_RE.test(String(acc || ''))) throw httpError(400, 'Unknown Cloudflare account'); return `/accounts/${acc}/pages/projects`; }
+  name(n) { const s = String(n || ''); if (!PAGE_NAME_RE.test(s)) throw httpError(400, 'Invalid project name'); return s; }
+  id(i) { const s = String(i || ''); if (!ID_RE.test(s)) throw httpError(400, 'Invalid id'); return s; }
+
+  /** Cloudflare accounts this token reaches: taken from the token's zones, plus GET /accounts when it is allowed. */
+  async accountsList() {
+    const out = new Map();
+    try { for (const z of await this.p.zones()) if (z.accountId && !out.has(z.accountId)) out.set(z.accountId, null); } catch { /* none */ }
+    try { for (const a of await this.p.list('/accounts')) out.set(a.id, a.name); } catch { /* needs Account Settings: Read; optional */ }
+    return [...out].map(([id, name]) => ({ id, name: name || id }));
+  }
+  static project(x) {
+    const src = x.source && x.source.config;
+    return { name: x.name, subdomain: x.subdomain, domains: x.domains || [], productionBranch: x.production_branch || (src && src.production_branch) || '', git: src ? `${src.owner}/${src.repo_name}` : '', created: x.created_on,
+      latest: x.latest_deployment ? CloudflarePages.deployment(x.latest_deployment) : null };
+  }
+  static deployment(d) {
+    const st = d.latest_stage || {};
+    return { id: d.id, env: d.environment, url: d.url, branch: d.deployment_trigger && d.deployment_trigger.metadata && d.deployment_trigger.metadata.branch || '',
+      commit: d.deployment_trigger && d.deployment_trigger.metadata && (d.deployment_trigger.metadata.commit_hash || '').slice(0, 8) || '', message: d.deployment_trigger && d.deployment_trigger.metadata && d.deployment_trigger.metadata.commit_message || '',
+      stage: st.name || '', status: st.status || '', created: d.created_on };
+  }
+  async projects(acc) { return (await this.p.list(this.base(acc))).map(CloudflarePages.project); }
+  async project(acc, name) { return CloudflarePages.project(await this.p.call('GET', `${this.base(acc)}/${this.name(name)}`)); }
+  async createProject(acc, { name, productionBranch }) {
+    const branch = String(productionBranch || 'main').trim();
+    if (!BRANCH_RE.test(branch)) throw httpError(400, 'Invalid branch name');
+    return CloudflarePages.project(await this.p.call('POST', this.base(acc), { name: this.name(name), production_branch: branch }));
+  }
+  async deleteProject(acc, name) { await this.p.call('DELETE', `${this.base(acc)}/${this.name(name)}`); }
+  async deployments(acc, name) { return (await this.p.list(`${this.base(acc)}/${this.name(name)}/deployments`)).map(CloudflarePages.deployment); }
+  /** A new build of a project that is connected to a Git repository (branch optional). */
+  async deploy(acc, name, branch) {
+    const b = branch ? String(branch).trim() : '';
+    if (b && !BRANCH_RE.test(b)) throw httpError(400, 'Invalid branch name');
+    return CloudflarePages.deployment(await this.p.call('POST', `${this.base(acc)}/${this.name(name)}/deployments`, b ? { branch: b } : {}));
+  }
+  async retry(acc, name, id) { return CloudflarePages.deployment(await this.p.call('POST', `${this.base(acc)}/${this.name(name)}/deployments/${this.id(id)}/retry`, {})); }
+  async rollback(acc, name, id) { return CloudflarePages.deployment(await this.p.call('POST', `${this.base(acc)}/${this.name(name)}/deployments/${this.id(id)}/rollback`, {})); }
+  async deleteDeployment(acc, name, id) { await this.p.call('DELETE', `${this.base(acc)}/${this.name(name)}/deployments/${this.id(id)}?force=true`); }
+  async domains(acc, name) { return (await this.p.list(`${this.base(acc)}/${this.name(name)}/domains`)).map((d) => ({ name: d.name, status: d.status, error: (d.validation_data && d.validation_data.error_message) || (d.verification_data && d.verification_data.error_message) || '' })); }
+  async addDomain(acc, name, domain) {
+    const d = String(domain || '').trim().toLowerCase().replace(/\.$/, '');
+    if (!DOMAIN_RE.test(d)) throw httpError(400, 'Enter a domain name like www.example.com');
+    const r = await this.p.call('POST', `${this.base(acc)}/${this.name(name)}/domains`, { name: d });
+    return { name: r.name, status: r.status };
+  }
+  async deleteDomain(acc, name, domain) {
+    const d = String(domain || '').trim().toLowerCase();
+    if (!DOMAIN_RE.test(d)) throw httpError(400, 'Invalid domain');
+    await this.p.call('DELETE', `${this.base(acc)}/${this.name(name)}/domains/${encodeURIComponent(d)}`);
+  }
+}
+
 const PROVIDERS = {
   cloudflare: { id: 'cloudflare', label: 'Cloudflare', create: (token, opts) => new CloudflareProvider(token, opts) },
 };
 
-module.exports = { CloudflareProvider, PROVIDERS, cleanRecord, cleanRule, RECORD_TYPES, EMAIL_RE, IPV4_RE };
+module.exports = { CloudflareProvider, CloudflarePages, PROVIDERS, cleanRecord, cleanRule, RECORD_TYPES, EMAIL_RE, IPV4_RE };

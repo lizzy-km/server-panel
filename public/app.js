@@ -78,7 +78,7 @@ const fmt = {
 
 const level = (p, warn = 75, bad = 90) => (p >= bad ? 'bad' : p >= warn ? 'warn' : '');
 
-const GLOBAL_API = /^\/api\/(session|setup|login|logout|account|users|audit|servers|alerts\/thresholds|mysql|dns\/(accounts|zones|records)|mail)/;
+const GLOBAL_API = /^\/api\/(session|setup|login|logout|account|users|audit|servers|alerts\/thresholds|mysql|dns\/(accounts|zones|records)|pages|mail)/;
 function withServer(path) {
   if (!state.server || GLOBAL_API.test(path)) return path;
   return path + (path.includes('?') ? '&' : '?') + 'server=' + encodeURIComponent(state.server);
@@ -448,6 +448,7 @@ const NAV = [
   { id: 'deploy', label: 'Deploy', icon: 'deploy', group: 'apps', page: () => pageDeploy() },
   { id: 'domains', label: 'Domains', icon: 'domains', group: 'apps', page: () => pageDomains() },
   { id: 'dns', label: 'DNS & Email', icon: 'dns', group: 'apps', admin: true, page: () => pageDns() },
+  { id: 'cfpages', label: 'Cloudflare Pages', icon: 'dns', group: 'apps', admin: true, page: () => pageCfPages() },
   { id: 'docker', label: 'Docker', icon: 'docker', group: 'containers', page: () => pageDocker() },
   { id: 'compose', label: 'Compose', icon: 'compose', group: 'containers', page: () => pageCompose() },
   { id: 'databases', label: 'Databases', icon: 'databases', group: 'data', admin: true, page: () => pageDatabases() },

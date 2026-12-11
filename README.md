@@ -189,6 +189,8 @@ Requirements on the managed server: the SSH user needs **passwordless sudo** (de
 2. **DNS records.** List, add, edit and delete A, AAAA, CNAME, TXT, MX, NS, SRV and CAA records with per-type validation.
 3. **Subdomain → app.** Type a name (`shop`), choose what answers there (an app, a port, PHP, static files, a redirect) and the panel creates the DNS record pointing at this server, the nginx site and reloads nginx. If the nginx site cannot be created, the DNS record it just made is removed again. An existing record that points elsewhere is only replaced after you confirm. Get the HTTPS certificate from the domain's page once DNS has spread.
 4. **Email forwarding** (Cloudflare Email Routing). Turn it on (Cloudflare adds the MX, SPF and DKIM records), then add rules like `info@example.com → you@gmail.com`, pause or delete them, and choose what happens to every other address. Each destination must be confirmed once from a link Cloudflare emails; the panel asks for it and tells you when a destination is still waiting. This forwards mail only; it does not send it.
+
+**Cloudflare Pages** (sidebar → Cloudflare Pages, same connected token). Needs the extra token permission *Account · Cloudflare Pages · Edit*. Lists the projects of each Cloudflare account, shows deployments (retry, roll production back, delete), adds or removes custom domains, starts a build for Git-connected projects, creates an empty project and deletes a project (you confirm by name). Uploading site files is not done here: connect a Git repository in Cloudflare or deploy with `wrangler pages deploy`.
 5. **Health.** Checks nameservers, where the domain points, MX, SPF, DMARC, DKIM and CAA, and offers a one-click *Add record* for what is missing.
 
 ## Databases
