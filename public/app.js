@@ -505,7 +505,7 @@ function render() {
 
   const isAdmin = state.user.role === 'admin';
   const loginless = !!(state.features && state.features.loginless);
-  const items = NAV.filter((n) => (isAdmin || !n.admin) && !(loginless && n.id === 'users'));
+  const items = NAV.filter((n) => (isAdmin || !n.admin) && !(loginless && n.id === 'users') && !(n.id === 'cfpages' && state.features && state.features.cloudflarePages === false));
   const id = currentRoute().split('/')[0];
   const item = items.find((n) => n.id === id) || items[0];
   const content = h('div', {});
