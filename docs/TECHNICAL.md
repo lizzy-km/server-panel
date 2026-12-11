@@ -5221,6 +5221,8 @@ Helper semantics every page relies on:
 
 #### Known global-name collision (important)
 
+> **Fixed (commit f96f738).** The Databases page versions are now named `dbUserDialog`, `dbExportDialog` and `dbImportDialog`, and `test/globals.test.js` fails on any duplicate top-level name across `public/*.js`. The text below describes the bug as it was found; in the function tables read `userDialog` / `exportDialog` / `importDialog` under `databases.js` as the `db...` names.
+
 `databases.js` and `mysql.js` both declare top-level `userDialog`, `exportDialog` and `importDialog` with **different signatures**:
 
 | Name | `databases.js` (MariaDB/PostgreSQL page) | `mysql.js` (MySQL workspace) |
@@ -5823,7 +5825,7 @@ flowchart TD
 
 #### Gotchas (databases.js)
 
-- Fix or rename the three shadowed dialogs before relying on Export/Import/New user (7.0).
+- ~~Fix or rename the three shadowed dialogs~~ Done in f96f738 (see 7.0); `test/globals.test.js` now guards against it.
 - Generated passwords exist only in the create/reset response; never log or persist them.
 - `backupCoverage` (pure, `backupcover.js`) is what decides the badges; keep its contract (`ok: true|false|null`).
 - System databases/users must stay actionless.
@@ -6125,7 +6127,7 @@ These were found by reading the code for this document. Nothing here has been fi
 
 | # | Where | Observation | Status |
 |---|---|---|---|
-| 1 | `public/databases.js:146,200,209` vs `public/mysql.js:281,292,348` | Both files declare the globals `userDialog`, `exportDialog` and `importDialog` with different parameters. `mysql.js` loads last (`index.html`), so its versions win and the Databases page buttons Export, Import and New user call them with the wrong arguments. | Confirmed (declarations); consequence by reading |
+| 1 | `public/databases.js:146,200,209` vs `public/mysql.js:281,292,348` | Both files declare the globals `userDialog`, `exportDialog` and `importDialog` with different parameters. `mysql.js` loads last (`index.html`), so its versions win and the Databases page buttons Export, Import and New user call them with the wrong arguments. | **Fixed in f96f738** (renamed; `test/globals.test.js` added) |
 | 2 | `server/lib/mysqlpanel.js:438` | `if (!revoke \|\| true)` is always true (FLUSH PRIVILEGES always runs). Harmless, but the condition is dead code. | Confirmed |
 | 3 | `server/lib/mysqlpanel.js` `test()` | Calls `clean()` without `selfId`, so testing an existing connection under its own name from the edit form can return 409 (the list's Test button avoids it by sending the name `(test)`). | Reported |
 | 4 | `server/lib/mysqlpanel.js` `conn()` | Concurrent calls with a cold pool can open duplicate connections; the overwritten one is leaked until process exit. | Reported |
