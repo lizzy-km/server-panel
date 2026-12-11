@@ -225,3 +225,16 @@ test('a browser-held token: the panel stores only a reference, works while unloc
   app.vault.sweepHeld(() => true, -1);
   assert.match((await zonesOf()).error, /locked/);
 });
+
+test('an account-owned token (its /user/tokens/verify answers 403) can still be connected; a token that cannot list zones is explained', async () => {
+  cfState.accountToken = true;
+  try {
+    const r = await call(admin, 'POST', '/api/dns/accounts', { name: 'Account token', token: TOKEN });
+    assert.equal(r.status, 200, r.raw); assert.equal(r.json.zones >= 1, true);
+    await call(admin, 'DELETE', `/api/dns/accounts?id=${r.json.account.id}`);
+  } finally { cfState.accountToken = false; }
+  // a 403 on a real call names the endpoint and the permissions that are needed
+  const { CloudflareProvider } = require('../server/lib/dnsprovider');
+  const p = new CloudflareProvider(TOKEN, { base: `http://127.0.0.1:${cfPort}`, fetch: async () => new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }), { status: 403 }) });
+  await assert.rejects(() => p.zones(), (e) => e.status === 403 && /code 10000/.test(e.message) && /GET \/zones/.test(e.message) && /Zone . Zone . Read/.test(e.message));
+});

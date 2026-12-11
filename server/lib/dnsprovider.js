@@ -95,7 +95,7 @@ class CloudflareProvider {
       const err = j && j.errors && j.errors[0];
       const msg = err ? `${err.message}${err.code ? ` (code ${err.code})` : ''}` : `HTTP ${res.status}`;
       if (res.status === 401) throw httpError(400, 'Cloudflare rejected the API token. Create a new one and connect again.');
-      if (res.status === 403) throw httpError(403, `The token does not have permission for this: ${msg}. Edit the token in Cloudflare and add the missing permission.`);
+      if (res.status === 403) throw httpError(403, `The token does not have permission for this: ${msg} on ${method} ${p.split('?')[0].replace(/\/zones\/[^/]+/, '/zones/<id>')}. Edit the token in Cloudflare: it needs “Zone · Zone · Read” and “Zone · DNS · Edit” for the domain (or all zones).`);
       throw httpError(res.status >= 500 ? 502 : 400, `Cloudflare: ${msg}`);
     }
     return raw ? j : j.result;
@@ -113,7 +113,14 @@ class CloudflareProvider {
   }
 
   async verify() {
-    const r = await this.call('GET', '/user/tokens/verify');
+    let r;
+    try { r = await this.call('GET', '/user/tokens/verify'); } catch (e) {
+      // Account-owned tokens (Manage Account > Account API Tokens) are not user tokens: /user/tokens/verify answers them with an
+      // authentication error (403, code 10000) however many permissions they have. That says nothing about the token, so the real
+      // test is the one that follows: listing the zones with it.
+      if (e.status === 403) return { ok: true, detail: 'Could not check the token on its own (it may be an account-owned token); the domain list decides' };
+      throw e;
+    }
     if (r.status !== 'active') throw httpError(400, `The token is ${r.status}`);
     return { ok: true, detail: 'Token is active' };
   }
