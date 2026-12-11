@@ -78,11 +78,11 @@ function pageDatabases() {
           ],
           rows: ov.databases.filter((d) => showSystem || !d.system), empty: ov.databases.length ? 'No database matches' : h('div', {}, h('p', {}, 'No databases yet.'), h('button', { class: 'primary', onclick: () => createDialog(engine, reload) }, 'Create the first database')),
           rowActions: (x) => (x.system ? null : h('span', { class: 'row', style: { justifyContent: 'flex-end', flexWrap: 'nowrap' } },
-            h('button', { class: 'sm', cmd: `${dumpTip(engine, x.name)}\ngzip -t <that file>   # checks it is readable`, onclick: () => exportDialog(engine, x.name) }, 'Export'),
+            h('button', { class: 'sm', cmd: `${dumpTip(engine, x.name)}\ngzip -t <that file>   # checks it is readable`, onclick: () => dbExportDialog(engine, x.name) }, 'Export'),
             h('button', { class: 'sm', cmd: 'panel: opens the form that writes DB_HOST, DB_DATABASE, DB_USERNAME, DB_PASSWORD into an app’s .env', onclick: () => useInAppDialog(engine, x.name, ov.users) }, 'Use in app'),
             actionMenu([
               { label: 'Back up…', cmd: 'panel: opens the new backup job form with this database ticked. Nothing runs until you save it.', onclick: () => { try { sessionStorage.setItem('backups.prefill', JSON.stringify({ engine, name: x.name })); } catch { /* ignore */ } location.hash = '#/backups'; } },
-              { label: 'Import…', cmd: 'panel: opens the import form (the current contents are exported first)', onclick: () => importDialog(engine, x.name, reload) },
+              { label: 'Import…', cmd: 'panel: opens the import form (the current contents are exported first)', onclick: () => dbImportDialog(engine, x.name, reload) },
               { label: 'Drop database…', cls: 'danger', cmd: engine === 'mysql' ? sqlCmd(engine, `DROP DATABASE \`${x.name}\`;`) : sqlCmd(engine, `DROP DATABASE "${x.name}" WITH (FORCE);`), onclick: () => dropDb(engine, x.name, reload) },
             ]))),
         }));
@@ -101,7 +101,7 @@ function pageDatabases() {
               { label: 'Delete user…', cls: 'danger', cmd: engine === 'mysql' ? sqlCmd(engine, `DROP USER '${x.name}'@'localhost';`) : sqlCmd(engine, `DROP OWNED BY "${x.name}"; DROP ROLE "${x.name}";`), onclick: () => dropUser(engine, x.name, reload) },
             ]))),
         }));
-    const userCard = h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `Users (${ov.users.filter((u) => !u.system).length})`), h('button', { cmd: 'panel: opens the form. Nothing runs until you press Create user.', onclick: () => userDialog(engine, ov, reload) }, 'New user')), hasSystem ? h('div', { class: 'toolbar' }, sysToggle()) : null, userHost);
+    const userCard = h('div', { class: 'card' }, h('div', { class: 'row', style: { justifyContent: 'space-between' } }, h('h2', {}, `Users (${ov.users.filter((u) => !u.system).length})`), h('button', { cmd: 'panel: opens the form. Nothing runs until you press Create user.', onclick: () => dbUserDialog(engine, ov, reload) }, 'New user')), hasSystem ? h('div', { class: 'toolbar' }, sysToggle()) : null, userHost);
     drawDbs(); drawUsers();
     box.replaceChildren(strip, tabs([
       { id: 'dbs', label: `Databases (${mine.length})`, render: () => dbCard },
@@ -143,7 +143,7 @@ function createDialog(engine, done) {
     h('div', { class: 'actions' }, h('button', { onclick: () => close() }, 'Cancel'), go)));
 }
 
-function userDialog(engine, ov, done) {
+function dbUserDialog(engine, ov, done) {
   const name = h('input', { autocomplete: 'off' });
   const db = h('select', {}, h('option', { value: '' }, 'No database yet'), ...ov.databases.filter((d) => !d.system).map((d) => h('option', { value: d.name }, d.name)));
   const err = h('div', { class: 'alert crit hidden', role: 'alert' });
@@ -197,7 +197,7 @@ async function dropUser(engine, name, done) {
   try { await api(`/api/db/users?engine=${engine}&name=${encodeURIComponent(name)}&confirm=${encodeURIComponent(name)}`, { method: 'DELETE' }); toast(`${name} deleted`); done(); } catch (e) { fail(e); }
 }
 
-async function exportDialog(engine, name) {
+async function dbExportDialog(engine, name) {
   try {
     toast('Exporting…');
     const r = await api('/api/db/export', { method: 'POST', body: { engine, name } });
@@ -206,7 +206,7 @@ async function exportDialog(engine, name) {
   } catch (e) { fail(e); }
 }
 
-function importDialog(engine, name, done) {
+function dbImportDialog(engine, name, done) {
   const file = h('input', { type: 'file', accept: '.sql,.gz,.sql.gz' });
   const confirm = h('input', { autocomplete: 'off', placeholder: name });
   const err = h('div', { class: 'alert crit hidden', role: 'alert', style: { whiteSpace: 'pre-wrap' } });
