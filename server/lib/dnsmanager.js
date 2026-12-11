@@ -68,6 +68,17 @@ class DnsManager {
     return { p, name };
   }
 
+  // ---------------------------------------------------------------- Cloudflare Pages
+
+  pages(accountId) { return this.provider(accountId).pages; }
+  /** Every Cloudflare account behind every connected token, so the Pages page can offer them. */
+  async pagesAccounts() {
+    return Promise.all(this.accounts.map(async (a) => {
+      try { return { account: this.publicAccount(a), cf: await this.pages(a.id).accountsList() }; }
+      catch (e) { return { account: this.publicAccount(a), cf: [], error: e.message }; }
+    }));
+  }
+
   // ---------------------------------------------------------------- records
 
   async records(accountId, zoneId) {
