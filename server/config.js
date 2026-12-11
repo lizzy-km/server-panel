@@ -25,8 +25,8 @@ function loadConfig(env = process.env) {
     filesRoot: path.resolve(env.PANEL_FILES_ROOT || os.homedir()),
     logDirs: (env.PANEL_LOG_DIRS || '/var/log').split(',').map((s) => s.trim()).filter(Boolean),
     enableExec: bool(env.PANEL_ENABLE_EXEC, true),
-    // the Cloudflare Pages page; set PANEL_CF_PAGES=false to hide it (menu entry and API)
-    cloudflarePages: bool(env.PANEL_CF_PAGES, true),
+    // the Cloudflare Pages page is hidden unless PANEL_CF_PAGES=true (menu entry and API)
+    cloudflarePages: bool(env.PANEL_CF_PAGES, false),
     // manage the machine the panel itself runs on (off by default: the panel is meant to manage remote servers)
     enableLocal: bool(env.PANEL_ENABLE_LOCAL, false),
     // choose the first-run setup token yourself instead of reading a random one from the console (handy when the panel runs as a service you cannot watch)

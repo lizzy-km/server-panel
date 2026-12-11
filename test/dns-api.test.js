@@ -29,7 +29,7 @@ const resolverWith = (map) => () => {
 before(async () => {
   ({ server: cf, port: cfPort } = await startFakeCloudflare(TOKEN, cfState));
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dnsapi-'));
-  app = createApp({ dataDir: dir, enableLocal: true, secret: 'x', dnsApiBase: `http://127.0.0.1:${cfPort}` });
+  app = createApp({ dataDir: dir, enableLocal: true, secret: 'x', cloudflarePages: true, dnsApiBase: `http://127.0.0.1:${cfPort}` });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   port = app.server.address().port;
   admin = (await call('', 'POST', '/api/setup', { setupToken: app.auth.setupToken, username: 'admin', password: 'Correct-Horse-Battery-9' })).cookie;
@@ -274,7 +274,7 @@ test('Cloudflare Pages: accounts, projects, deployments, domains through the pan
   assert.equal((await call(admin, 'GET', `/api/pages/projects?${base}`)).json.projects.length, 0);
 });
 
-test('Cloudflare Pages can be hidden with PANEL_CF_PAGES=false', async () => {
+test('Cloudflare Pages can be hidden (it is off unless PANEL_CF_PAGES=true)', async () => {
   const acc = app.dnsm.accounts.find((a) => a.name === 'pg').id;
   app.config.cloudflarePages = false;
   try {
