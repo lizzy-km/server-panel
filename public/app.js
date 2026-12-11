@@ -417,6 +417,7 @@ const ICONS = {
   cheatsheet: [['path', { d: 'M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z' }], ['path', { d: 'M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z' }]],
   user: [['path', { d: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2' }], ['circle', { cx: 12, cy: 7, r: 4 }]],
   theme: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M12 3v18a9 9 0 0 0 0-18z', fill: 'currentColor' }]],
+  code: [['path', { d: 'M16 18l6-6-6-6' }], ['path', { d: 'M8 6l-6 6 6 6' }]],
   signout: [['path', { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4' }], ['polyline', { points: '16 17 21 12 16 7' }], ['line', { x1: 21, y1: 12, x2: 9, y2: 12 }]],
   chevron: [['polyline', { points: '6 9 12 15 18 9' }]],
   star: [['polygon', { points: '12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2' }]],
@@ -519,6 +520,7 @@ function render() {
     h('div', { class: 'nav' },
       loginless ? null : h('a', { href: '#', onclick: (e) => { e.preventDefault(); accountDialog(); } }, icon('user'), `${state.user.username} (${state.user.role})`),
       isStateless() && state.user.role === 'admin' ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); lockPanel(); } }, icon('user'), 'Lock panel') : null,
+      h('a', { href: 'https://github.com/lizzy-km/server-panel', target: '_blank', rel: 'noopener noreferrer' }, icon('code'), 'Source code ↗'),
       h('a', { href: '#', onclick: (e) => { e.preventDefault(); toggleTheme(); } }, icon('theme'), 'Toggle theme'),
       loginless ? null :
       h('a', { href: '#', onclick: async (e) => { e.preventDefault(); BrowserVault.lock(); try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ } state.user = null; render(); } }, icon('signout'), 'Sign out')));
