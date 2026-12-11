@@ -80,12 +80,13 @@ class CloudflareProvider {
     this.pages = new CloudflarePages(this);
   }
 
-  async call(method, p, body, { raw = false } = {}) {
+  async call(method, p, body, { raw = false, token, timeout = 20000 } = {}) {
     let res;
+    const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
     try {
       res = await this.fetch(this.base + p, {
-        method, headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(20000),
+        method, headers: { authorization: `Bearer ${token || this.token}`, ...(isForm ? {} : { 'content-type': 'application/json' }) },
+        body: body === undefined ? undefined : isForm ? body : JSON.stringify(body), signal: AbortSignal.timeout(timeout),
       });
     } catch (e) {
       throw httpError(502, `Could not reach Cloudflare (${e.cause && e.cause.code ? e.cause.code : e.name === 'TimeoutError' ? 'timed out' : 'network error'})`);
@@ -219,6 +220,29 @@ class CloudflareMail {
   }
 }
 
+const nodeFs = require('fs');
+const nodePath = require('path');
+const MIME = { html: 'text/html', htm: 'text/html', css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', json: 'application/json', map: 'application/json', txt: 'text/plain', xml: 'application/xml', svg: 'image/svg+xml',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', ico: 'image/x-icon', woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf',
+  mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav', pdf: 'application/pdf', wasm: 'application/wasm', webmanifest: 'application/manifest+json', md: 'text/markdown', csv: 'text/csv' };
+const PAGES_SPECIAL = ['_headers', '_redirects', '_routes.json']; // sent as deployment settings, not as site files
+const MAX_FILE = 25 * 1024 * 1024; const MAX_FILES = 20000;
+
+function listFiles(dir, rel = '') {
+  const out = [];
+  for (const e of nodeFs.readdirSync(nodePath.join(dir, rel), { withFileTypes: true })) {
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...listFiles(dir, r)); else if (e.isFile()) out.push(r);
+  }
+  return out;
+}
+/** What wrangler does: blake3(base64(content) + extension), first 32 hex characters. */
+function pagesHash(buf, name) {
+  const { blake3 } = require('@noble/hashes/blake3');
+  const ext = nodePath.extname(name).slice(1);
+  return Buffer.from(blake3(new TextEncoder().encode(buf.toString('base64') + ext))).toString('hex').slice(0, 32);
+}
+
 const PAGE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,56}[a-z0-9]$|^[a-z0-9]$/;
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,99}$/;
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
@@ -267,6 +291,47 @@ class CloudflarePages {
   async retry(acc, name, id) { return CloudflarePages.deployment(await this.p.call('POST', `${this.base(acc)}/${this.name(name)}/deployments/${this.id(id)}/retry`, {})); }
   async rollback(acc, name, id) { return CloudflarePages.deployment(await this.p.call('POST', `${this.base(acc)}/${this.name(name)}/deployments/${this.id(id)}/rollback`, {})); }
   async deleteDeployment(acc, name, id) { await this.p.call('DELETE', `${this.base(acc)}/${this.name(name)}/deployments/${this.id(id)}?force=true`); }
+  /**
+   * Direct upload of a folder: hash every file, upload the ones Cloudflare does not have yet, then create the deployment.
+   * `dir` holds the site; _headers, _redirects and _routes.json are sent as settings. Cloudflare's own upload steps (as wrangler does them).
+   */
+  async uploadDeployment(acc, name, dir, branch, { onProgress } = {}) {
+    const proj = this.name(name);
+    const b = branch ? String(branch).trim() : '';
+    if (b && !BRANCH_RE.test(b)) throw httpError(400, 'Invalid branch name');
+    const all = listFiles(dir);
+    if (!all.length) throw httpError(400, 'No files to upload');
+    if (all.length > MAX_FILES) throw httpError(400, `Too many files (${all.length}; Cloudflare Pages allows ${MAX_FILES})`);
+    if (all.includes('_worker.js') || all.some((f) => f.startsWith('_worker.js/'))) throw httpError(400, '_worker.js (Pages Functions) cannot be uploaded from the panel. Use wrangler for sites with a worker.');
+    const files = all.filter((f) => !PAGES_SPECIAL.includes(f));
+    if (!files.length) throw httpError(400, 'Only settings files were found (_headers, _redirects). Add the site files too.');
+    const entries = files.map((f) => {
+      const buf = nodeFs.readFileSync(nodePath.join(dir, f));
+      if (buf.length > MAX_FILE) throw httpError(400, `${f} is larger than 25 MiB (a Cloudflare Pages limit)`);
+      const ext = nodePath.extname(f).slice(1).toLowerCase();
+      return { path: '/' + f, hash: pagesHash(buf, f), buf, type: MIME[ext] || 'application/octet-stream' };
+    });
+    const { jwt } = await this.p.call('GET', `${this.base(acc)}/${proj}/upload-token`);
+    const authed = (method, p, body) => this.p.call(method, p, body, { token: jwt, timeout: 120000 });
+    const unique = [...new Map(entries.map((e) => [e.hash, e])).values()];
+    const missing = new Set(await authed('POST', '/pages/assets/check-missing', { hashes: unique.map((e) => e.hash) }));
+    const todo = unique.filter((e) => missing.has(e.hash));
+    let batch = []; let size = 0; let done = 0;
+    const flush = async () => { if (batch.length) { await authed('POST', '/pages/assets/upload', batch); done += batch.length; if (onProgress) onProgress(done, todo.length); batch = []; size = 0; } };
+    for (const e of todo) {
+      batch.push({ key: e.hash, value: e.buf.toString('base64'), metadata: { contentType: e.type }, base64: true });
+      size += e.buf.length;
+      if (size > 20 * 1024 * 1024 || batch.length >= 1000) await flush();
+    }
+    await flush();
+    await authed('POST', '/pages/assets/upsert-hashes', { hashes: unique.map((e) => e.hash) });
+    const form = new FormData();
+    form.append('manifest', JSON.stringify(Object.fromEntries(entries.map((e) => [e.path, e.hash]))));
+    if (b) form.append('branch', b);
+    for (const s of PAGES_SPECIAL) if (all.includes(s)) form.append(s, new Blob([nodeFs.readFileSync(nodePath.join(dir, s))]), s);
+    const d = CloudflarePages.deployment(await this.p.call('POST', `${this.base(acc)}/${proj}/deployments`, form, { timeout: 120000 }));
+    return { ...d, files: entries.length, uploaded: todo.length };
+  }
   async domains(acc, name) { return (await this.p.list(`${this.base(acc)}/${this.name(name)}/domains`)).map((d) => ({ name: d.name, status: d.status, error: (d.validation_data && d.validation_data.error_message) || (d.verification_data && d.verification_data.error_message) || '' })); }
   async addDomain(acc, name, domain) {
     const d = String(domain || '').trim().toLowerCase().replace(/\.$/, '');

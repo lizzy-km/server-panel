@@ -275,7 +275,7 @@ test('Cloudflare Pages: accounts, projects, deployments, domains through the pan
 });
 
 test('Cloudflare Pages can be hidden with PANEL_CF_PAGES=false', async () => {
-  const acc = app.dnsm.accounts[0].id;
+  const acc = app.dnsm.accounts.find((a) => a.name === 'pg').id;
   app.config.cloudflarePages = false;
   try {
     assert.equal((await call(admin, 'GET', '/api/pages/accounts')).status, 404);
@@ -284,4 +284,39 @@ test('Cloudflare Pages can be hidden with PANEL_CF_PAGES=false', async () => {
     assert.equal((await call(admin, 'GET', '/api/session')).json.features.cloudflarePages, false);
   } finally { app.config.cloudflarePages = true; }
   assert.equal((await call(admin, 'GET', '/api/pages/accounts')).status, 200);
+});
+
+test('Cloudflare Pages: upload a folder (stage files, hash, upload missing, create deployment)', async () => {
+  const acc = app.dnsm.accounts.find((a) => a.name === 'pg').id;
+  const raw = (cookie, p, buf) => new Promise((res) => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: p, headers: { 'content-type': 'application/octet-stream', 'x-panel-request': '1', cookie } }, (r) => { let d = ''; r.on('data', (c) => (d += c)); r.on('end', () => res({ status: r.statusCode, json: JSON.parse(d || '{}') })); });
+    req.end(buf);
+  });
+  await call(admin, 'POST', '/api/pages/projects', { account: acc, cf: 'acc1', name: 'up-site' });
+  assert.equal((await call(viewer, 'POST', '/api/pages/upload/start')).status, 403);
+  const id = (await call(admin, 'POST', '/api/pages/upload/start')).json.id;
+  assert.equal((await raw(admin, `/api/pages/upload/file?id=${id}&path=${encodeURIComponent('../evil.txt')}`, Buffer.from('x'))).status, 400);
+  assert.equal((await raw(admin, `/api/pages/upload/file?id=${id}&path=index.html`, Buffer.from('<h1>hi</h1>'))).status, 200);
+  assert.equal((await raw(admin, `/api/pages/upload/file?id=${id}&path=${encodeURIComponent('assets/app.js')}`, Buffer.from('console.log(1)'))).status, 200);
+  assert.equal((await raw(admin, `/api/pages/upload/file?id=${id}&path=assets/copy.js`, Buffer.from('console.log(1)'))).status, 200);
+  assert.equal((await raw(admin, `/api/pages/upload/file?id=${id}&path=_redirects`, Buffer.from('/a /b 301'))).status, 200);
+  const pub = await call(admin, 'POST', '/api/pages/upload/publish', { id, account: acc, cf: 'acc1', project: 'up-site', branch: 'main' });
+  assert.equal(pub.status, 200, pub.raw);
+  assert.equal(pub.json.files, 3); assert.equal(pub.json.uploaded, 2, 'identical files are uploaded once');
+  const up = cfState.uploads;
+  assert.deepEqual(up.uploaded.map((f) => f.metadata.contentType).sort(), ['text/html', 'text/javascript']);
+  assert.ok(up.uploaded.every((f) => /^[0-9a-f]{32}$/.test(f.key) && f.base64 === true));
+  assert.match(cfState.lastMultipart, /name="manifest"/);
+  assert.ok(cfState.lastMultipart.includes('"/index.html"') && cfState.lastMultipart.includes('"/assets/app.js"') && !cfState.lastMultipart.includes('"/_redirects"'));
+  assert.match(cfState.lastMultipart, /name="_redirects"/);
+  assert.match(cfState.lastMultipart, /name="branch"[\s\S]*main/);
+  assert.equal((await call(admin, 'POST', '/api/pages/upload/publish', { id, account: acc, cf: 'acc1', project: 'up-site' })).status, 404, 'the staged upload is gone after publishing');
+  // a second upload of the same files sends nothing new
+  const id2 = (await call(admin, 'POST', '/api/pages/upload/start')).json.id;
+  await raw(admin, `/api/pages/upload/file?id=${id2}&path=index.html`, Buffer.from('<h1>hi</h1>'));
+  assert.equal((await call(admin, 'POST', '/api/pages/upload/publish', { id: id2, account: acc, cf: 'acc1', project: 'up-site' })).json.uploaded, 0);
+  // a worker bundle is refused
+  const id3 = (await call(admin, 'POST', '/api/pages/upload/start')).json.id;
+  await raw(admin, `/api/pages/upload/file?id=${id3}&path=_worker.js`, Buffer.from('x'));
+  assert.equal((await call(admin, 'POST', '/api/pages/upload/publish', { id: id3, account: acc, cf: 'acc1', project: 'up-site' })).status, 400);
 });

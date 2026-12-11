@@ -9,9 +9,16 @@ function startFakeCloudflare(TOKEN, state) {
       let body = ''; req.on('data', (c) => (body += c));
       req.on('end', () => {
         const cfState = state;
-        const u = new URL(req.url, 'http://x'); const p = u.pathname; const b = body ? JSON.parse(body) : null;
+        const u = new URL(req.url, 'http://x'); const p = u.pathname; const multipart = /multipart/.test(req.headers['content-type'] || ''); const b = body && !multipart ? JSON.parse(body) : null;
         cfState.hits.push(`${req.method} ${p}`);
         const send = (code, result, extra = {}) => { rs.writeHead(code, { 'content-type': 'application/json' }); rs.end(JSON.stringify(code < 300 ? { success: true, result, ...extra } : { success: false, errors: extra.errors || [{ code: 1000, message: result }] })); };
+        if (p.startsWith('/pages/assets/')) { // Pages upload steps use the short-lived upload token
+          if (req.headers.authorization !== 'Bearer jwt-upload') return send(401, 'Invalid upload token');
+          const up = cfState.uploads || (cfState.uploads = { have: new Set(), uploaded: [], upserted: [] });
+          if (p.endsWith('/check-missing')) return send(200, b.hashes.filter((h) => !up.have.has(h)));
+          if (p.endsWith('/upload')) { for (const f of b) { up.have.add(f.key); up.uploaded.push(f); } return send(200, { successful_key_count: b.length }); }
+          if (p.endsWith('/upsert-hashes')) { up.upserted.push(...b.hashes); return send(200, {}); }
+        }
         if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, 'Invalid token');
         if (p === '/user/tokens/verify') return cfState.accountToken ? send(403, null, { errors: [{ code: 10000, message: 'Authentication error' }] }) : send(200, { status: 'active' });
         if (p === '/zones') return send(200, cfState.zones || [{ id: 'z1', name: 'example.com', status: 'active', account: { id: 'acc1' }, name_servers: ['ann.ns.cloudflare.com', 'bob.ns.cloudflare.com'] }], { result_info: { total_pages: 1 } });
@@ -36,7 +43,7 @@ function startFakeCloudflare(TOKEN, state) {
         const ar = p.match(/^\/accounts\/acc1\/email\/routing\/addresses\/(\w+)$/);
         if (ar && req.method === 'DELETE') { cfState.addresses = cfState.addresses.filter((a) => a.id !== ar[1]); return send(200, {}); }
         if (p === '/accounts') return send(200, [{ id: 'acc1', name: 'My Account' }], { result_info: { total_pages: 1 } });
-        const pm = p.match(/^\/accounts\/acc1\/pages\/projects(?:\/([\w-]+))?(?:\/(deployments|domains)(?:\/([\w.-]+))?(?:\/(retry|rollback))?)?$/);
+        const pm = p.match(/^\/accounts\/acc1\/pages\/projects(?:\/([\w-]+))?(?:\/(deployments|domains|upload-token)(?:\/([\w.-]+))?(?:\/(retry|rollback))?)?$/);
         if (pm) {
           const pages = cfState.pages || (cfState.pages = { projects: [], deployments: {}, domains: {} });
           const [, name, sec, sid, action] = pm;
@@ -47,10 +54,11 @@ function startFakeCloudflare(TOKEN, state) {
           const pr = pages.projects.find((x) => x.name === name); if (!pr) return send(404, 'Project not found');
           if (!sec) { if (req.method === 'DELETE') { pages.projects = pages.projects.filter((x) => x !== pr); return send(200, null); } return send(200, pr); }
           const dep = (id, extra = {}) => ({ id, environment: 'production', url: `https://${id}.${name}.pages.dev`, created_on: '2026-01-02T00:00:00Z', latest_stage: { name: 'deploy', status: 'success' }, deployment_trigger: { metadata: { branch: b && b.branch || 'main', commit_hash: 'abcdef1234567', commit_message: 'm' } }, ...extra });
+          if (sec === 'upload-token') return send(200, { jwt: 'jwt-upload' });
           if (sec === 'deployments') {
             const list = pages.deployments[name] || (pages.deployments[name] = [dep('d1')]);
             if (!sid && req.method === 'GET') return send(200, list, { result_info: { total_pages: 1 } });
-            if (!sid) { const d = dep('d' + cfState.seq++); list.push(d); return send(200, d); }
+            if (!sid) { if (multipart) cfState.lastMultipart = body; const d = dep('d' + cfState.seq++); list.push(d); return send(200, d); }
             const d = list.find((x) => x.id === sid); if (!d) return send(404, 'no deployment');
             if (action) return send(200, dep('d' + cfState.seq++, { rolledFrom: sid, action }));
             if (req.method === 'DELETE') { pages.deployments[name] = list.filter((x) => x !== d); return send(200, null); }
