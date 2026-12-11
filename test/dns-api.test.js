@@ -320,3 +320,18 @@ test('Cloudflare Pages: upload a folder (stage files, hash, upload missing, crea
   await raw(admin, `/api/pages/upload/file?id=${id3}&path=_worker.js`, Buffer.from('x'));
   assert.equal((await call(admin, 'POST', '/api/pages/upload/publish', { id: id3, account: acc, cf: 'acc1', project: 'up-site' })).status, 400);
 });
+
+test('Cloudflare Pages: create a project connected to a Git repository', async () => {
+  const acc = app.dnsm.accounts.find((a) => a.name === 'pg').id;
+  const mk = (git) => call(admin, 'POST', '/api/pages/projects', { account: acc, cf: 'acc1', name: 'git-site', productionBranch: 'main', git });
+  assert.equal((await mk({ provider: 'bitbucket', owner: 'o', repo: 'r' })).status, 400);
+  assert.equal((await mk({ provider: 'github', owner: 'o', repo: 'bad repo' })).status, 400);
+  assert.equal((await mk({ provider: 'github', owner: 'o', repo: 'r', rootDir: '../x' })).status, 400);
+  const r = await mk({ provider: 'github', owner: 'my-org', repo: 'my-site', buildCommand: 'npm run build', outputDir: '/dist/', rootDir: '' });
+  assert.equal(r.status, 200, r.raw);
+  assert.equal(r.json.git, 'my-org/my-site');
+  const made = cfState.pages.projects.find((p) => p.name === 'git-site');
+  assert.equal(made.source.type, 'github');
+  assert.equal(made.source.config.repo_name, 'my-site');
+  assert.deepEqual(made.build_config, { build_command: 'npm run build', destination_dir: 'dist', root_dir: '' });
+});

@@ -49,7 +49,7 @@ function startFakeCloudflare(TOKEN, state) {
           const [, name, sec, sid, action] = pm;
           if (!name) {
             if (req.method === 'GET') return send(200, pages.projects, { result_info: { total_pages: 1 } });
-            const pr = { name: b.name, subdomain: b.name + '.pages.dev', production_branch: b.production_branch, domains: [b.name + '.pages.dev'], created_on: '2026-01-01T00:00:00Z' }; pages.projects.push(pr); return send(200, pr);
+            const pr = { name: b.name, subdomain: b.name + '.pages.dev', production_branch: b.production_branch, source: b.source, build_config: b.build_config, domains: [b.name + '.pages.dev'], created_on: '2026-01-01T00:00:00Z' }; pages.projects.push(pr); return send(200, pr);
           }
           const pr = pages.projects.find((x) => x.name === name); if (!pr) return send(404, 'Project not found');
           if (!sec) { if (req.method === 'DELETE') { pages.projects = pages.projects.filter((x) => x !== pr); return send(200, null); } return send(200, pr); }

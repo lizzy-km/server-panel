@@ -275,10 +275,25 @@ class CloudflarePages {
   }
   async projects(acc) { return (await this.p.list(this.base(acc))).map(CloudflarePages.project); }
   async project(acc, name) { return CloudflarePages.project(await this.p.call('GET', `${this.base(acc)}/${this.name(name)}`)); }
-  async createProject(acc, { name, productionBranch }) {
+  /**
+   * Create a project. With `git` ({provider, owner, repo, buildCommand, outputDir, rootDir}) Cloudflare builds it from that repository
+   * on every push; this needs Cloudflare's GitHub / GitLab app to be authorised for the account once, in the Cloudflare dashboard.
+   */
+  async createProject(acc, { name, productionBranch, git }) {
     const branch = String(productionBranch || 'main').trim();
     if (!BRANCH_RE.test(branch)) throw httpError(400, 'Invalid branch name');
-    return CloudflarePages.project(await this.p.call('POST', this.base(acc), { name: this.name(name), production_branch: branch }));
+    const body = { name: this.name(name), production_branch: branch };
+    if (git && (git.owner || git.repo)) {
+      const provider = String(git.provider || 'github');
+      if (!['github', 'gitlab'].includes(provider)) throw httpError(400, 'The Git provider must be GitHub or GitLab');
+      const owner = String(git.owner || '').trim(); const repo = String(git.repo || '').trim();
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(owner) || !/^[A-Za-z0-9._-]{1,100}$/.test(repo)) throw httpError(400, 'Enter the repository as owner and name, like my-org and my-site');
+      const line = (v, what, max = 300) => { const s = String(v || '').trim(); if (s.length > max || /[\r\n\0]/.test(s)) throw httpError(400, `Invalid ${what}`); return s; };
+      const dir = (v, what) => { const s = line(v, what, 200).replace(/^\/+|\/+$/g, ''); if (s.split('/').includes('..')) throw httpError(400, `Invalid ${what}`); return s; };
+      body.source = { type: provider, config: { owner, repo_name: repo, production_branch: branch, pr_comments_enabled: true, deployments_enabled: true, production_deployments_enabled: true, preview_deployment_setting: 'all' } };
+      body.build_config = { build_command: line(git.buildCommand, 'build command'), destination_dir: dir(git.outputDir, 'output folder'), root_dir: dir(git.rootDir, 'root folder') };
+    }
+    return CloudflarePages.project(await this.p.call('POST', this.base(acc), body));
   }
   async deleteProject(acc, name) { await this.p.call('DELETE', `${this.base(acc)}/${this.name(name)}`); }
   async deployments(acc, name) { return (await this.p.list(`${this.base(acc)}/${this.name(name)}/deployments`)).map(CloudflarePages.deployment); }

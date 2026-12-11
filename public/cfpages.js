@@ -9,12 +9,26 @@ function cfpNewProjectDialog(s, done) {
   const name = h('input', { placeholder: 'my-site', 'aria-label': 'Project name' });
   const branch = h('input', { value: 'main', 'aria-label': 'Production branch' });
   const err = h('div', { class: 'alert crit hidden', role: 'alert' });
-  const go = h('button', { class: 'primary', cmd: 'panel: creates an empty Pages project at Cloudflare (connect a Git repository there, or upload with wrangler)' }, 'Create');
+  const useGit = h('input', { type: 'checkbox', 'aria-label': 'Build from a Git repository' });
+  const gProvider = h('select', { 'aria-label': 'Git provider' }, h('option', { value: 'github' }, 'GitHub'), h('option', { value: 'gitlab' }, 'GitLab'));
+  const gOwner = h('input', { placeholder: 'my-org or username', 'aria-label': 'Repository owner' });
+  const gRepo = h('input', { placeholder: 'my-site', 'aria-label': 'Repository name' });
+  const gBuild = h('input', { placeholder: 'npm run build', 'aria-label': 'Build command' });
+  const gOut = h('input', { placeholder: 'dist', 'aria-label': 'Output folder' });
+  const gRoot = h('input', { placeholder: '(repository root)', 'aria-label': 'Root folder' });
+  const gitBox = h('div', { class: 'hidden' },
+    h('div', { class: 'muted', style: { fontSize: '12.5px', margin: '4px 0 8px' } }, 'Cloudflare builds the site on its own servers and redeploys on every push. Its GitHub / GitLab app must already be authorised for this Cloudflare account (Cloudflare dashboard → Workers & Pages → Create → Connect to Git, once).'),
+    h('div', { class: 'grid2' }, dnsField('Provider', gProvider), dnsField('Owner', gOwner)), dnsField('Repository', gRepo),
+    h('div', { class: 'grid2' }, dnsField('Build command', gBuild, 'Leave empty for a site with no build step.'), dnsField('Output folder', gOut, 'Where the build puts index.html.')), dnsField('Root folder (monorepos)', gRoot));
+  useGit.addEventListener('change', () => gitBox.classList.toggle('hidden', !useGit.checked));
+  const go = h('button', { class: 'primary', cmd: 'panel: creates the Pages project at Cloudflare (from a Git repository, or empty so you can upload a site)' }, 'Create');
   const close = modal('New Pages project', h('div', {}, err, dnsField('Name', name, 'Lowercase letters, digits and hyphens. The site is name.pages.dev.'), dnsField('Production branch', branch),
+    h('label', { class: 'row', style: { margin: '8px 0' } }, useGit, 'Build it from a Git repository'), gitBox,
     h('div', { class: 'actions' }, h('button', { onclick: () => close() }, 'Cancel'), go)));
   go.onclick = act(go, async () => {
     err.classList.add('hidden');
-    try { await api('/api/pages/projects', { method: 'POST', body: { account: s.account, cf: s.cf, name: name.value.trim(), productionBranch: branch.value.trim() } }); close(); toast('Project created'); done(); }
+    const git = useGit.checked ? { provider: gProvider.value, owner: gOwner.value.trim(), repo: gRepo.value.trim(), buildCommand: gBuild.value, outputDir: gOut.value, rootDir: gRoot.value } : undefined;
+    try { await api('/api/pages/projects', { method: 'POST', body: { account: s.account, cf: s.cf, name: name.value.trim(), productionBranch: branch.value.trim(), git } }); close(); toast(git ? 'Project created and connected to the repository' : 'Project created'); done(); }
     catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
   });
 }
