@@ -372,6 +372,9 @@ This tool holds SSH keys to your servers and can restart services, delete files 
 
 ## Layout
 
+For a module-by-module explanation of how everything works (functions, design reasons, flow charts), see [docs/TECHNICAL.md](docs/TECHNICAL.md).
+
+
 ```
 server/index.js         HTTP server, routing, auth/CSRF pipeline, server-scoped routes (?server=<id>)
 server/lib/host.js      LocalHost + SshHost (ssh2 exec/SFTP, host-key pinning, sudo fallback)
