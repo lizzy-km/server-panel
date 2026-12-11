@@ -219,7 +219,7 @@ echo "@@STATE applied"
   async writeKeys(host, p, lines) {
     const dir = p.replace(/\/authorized_keys$/, '');
     await host.run('sh', ['-c', `mkdir -p ${shq(dir)} && chmod 700 ${shq(dir)}`]);
-    const r = await host.run('sh', ['-c', `cat > ${shq(p + '.panel-new')} && chmod 600 ${shq(p + '.panel-new')} && cp -p ${shq(p)} ${shq(p + '.panel-bak')} 2>/dev/null; mv ${shq(p + '.panel-new')} ${shq(p)}`], { stdin: lines.length ? lines.join('\n') + '\n' : '' });
+    const r = await host.run('sh', ['-c', `set -e; trap 'rm -f ${shq(p + '.panel-new')}' EXIT; cat > ${shq(p + '.panel-new')}; chmod 600 ${shq(p + '.panel-new')}; cp -p ${shq(p)} ${shq(p + '.panel-bak')} 2>/dev/null || true; mv ${shq(p + '.panel-new')} ${shq(p)}`], { stdin: lines.length ? lines.join('\n') + '\n' : '' });
     if (!r.ok) throw httpError(500, `Could not write ${p}: ${(r.stderr || '').trim()}`);
   }
 
