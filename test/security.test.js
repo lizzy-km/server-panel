@@ -156,3 +156,16 @@ test('only admins can use the security tools', { skip }, async () => {
     assert.equal(r.status, 403, p);
   }
 });
+
+test('firewall / fail2ban / update scripts stop at the first failing command instead of ending in "ok"', () => {
+  const { SecurityManager } = require('../server/lib/security');
+  const { spawnSync } = require('child_process');
+  const sec = new SecurityManager({ servers: {}, config: {}, ssh: {} });
+  const run = (body) => spawnSync('bash', ['-s'], { input: sec.fwScript({ useSudo: false }, body), encoding: 'utf8' });
+  const bad = run('priv false\necho ok');
+  assert.notEqual(bad.status, 0); assert.doesNotMatch(bad.stdout, /ok/);
+  const good = run('priv true\necho ok');
+  assert.equal(good.status, 0); assert.match(good.stdout, /ok/);
+  const piped = run('priv false | cat\necho ok'); // pipefail: a failure before a pipe is not hidden either
+  assert.notEqual(piped.status, 0);
+});

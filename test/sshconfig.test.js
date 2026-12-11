@@ -137,3 +137,27 @@ test('only admins reach the SSH editor', { skip }, async () => {
     assert.equal(r.status, 403, p);
   }
 });
+
+test('writing authorized_keys never replaces the file when the new copy could not be written', async () => {
+  const { SshConfigManager } = require('../server/lib/sshconfig');
+  const { spawn } = require('child_process');
+  const host = { run: (cmd, args, { stdin = '' } = {}) => new Promise((resolve) => {
+    const c = spawn(cmd, args); let err = '';
+    c.stderr.on('data', (d) => { err += d; }); c.stdin.on('error', () => {}); c.stdin.end(stdinText(stdin));
+    c.on('close', (code) => resolve({ ok: code === 0, stderr: err, code }));
+  }) };
+  const stdinText = (s) => s;
+  const dir = tmp('akw-'); const p = path.join(dir, '.ssh', 'authorized_keys');
+  const m = new SshConfigManager({ servers: {}, config: {} });
+  await m.writeKeys(host, p, ['ssh-ed25519 AAAA one']);
+  assert.equal(fs.readFileSync(p, 'utf8'), 'ssh-ed25519 AAAA one\n');
+  assert.equal(fs.statSync(p).mode & 0o777, 0o600);
+  // writing the new copy fails half way (like a full disk: the temporary name points at /dev/full): the old keys must stay exactly as they
+  // were. The old command still ran its final `mv` after the failed write and put the broken copy in place of the keys.
+  if (!fs.existsSync('/dev/full')) return;
+  fs.symlinkSync('/dev/full', p + '.panel-new');
+  await assert.rejects(() => m.writeKeys(host, p, ['ssh-ed25519 BBBB two']), /Could not write/);
+  assert.equal(fs.readFileSync(p, 'utf8'), 'ssh-ed25519 AAAA one\n');
+  assert.equal(fs.existsSync(p + '.panel-new'), false, 'the temporary copy is cleaned up');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
