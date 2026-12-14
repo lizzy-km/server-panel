@@ -112,10 +112,12 @@ class CloudflareProvider {
     return raw ? j : j.result;
   }
 
-  async list(p) { // follows Cloudflare's pagination
+  /** Follows Cloudflare's pagination. Pages endpoints reject large `per_page` values (code 8000024), so they pass a small one (or 0 for none). */
+  async list(p, { perPage = 100, maxPages = 20 } = {}) {
     const out = [];
-    for (let page = 1; page <= 20; page++) {
-      const j = await this.call('GET', `${p}${p.includes('?') ? '&' : '?'}per_page=100&page=${page}`, undefined, { raw: true });
+    for (let page = 1; page <= maxPages; page++) {
+      const q = perPage ? `per_page=${perPage}&page=${page}` : `page=${page}`;
+      const j = await this.call('GET', `${p}${p.includes('?') ? '&' : '?'}${q}`, undefined, { raw: true });
       out.push(...(j.result || []));
       const info = j.result_info;
       if (!info || page >= (info.total_pages || 1)) break;
@@ -259,7 +261,7 @@ class CloudflarePages {
   async accountsList() {
     const out = new Map();
     try { for (const z of await this.p.zones()) if (z.accountId && !out.has(z.accountId)) out.set(z.accountId, null); } catch { /* none */ }
-    try { for (const a of await this.p.list('/accounts')) out.set(a.id, a.name); } catch { /* needs Account Settings: Read; optional */ }
+    try { for (const a of await this.p.list('/accounts', { perPage: 50 })) out.set(a.id, a.name); } catch { /* needs Account Settings: Read; optional */ }
     return [...out].map(([id, name]) => ({ id, name: name || id }));
   }
   static project(x) {
@@ -273,7 +275,7 @@ class CloudflarePages {
       commit: d.deployment_trigger && d.deployment_trigger.metadata && (d.deployment_trigger.metadata.commit_hash || '').slice(0, 8) || '', message: d.deployment_trigger && d.deployment_trigger.metadata && d.deployment_trigger.metadata.commit_message || '',
       stage: st.name || '', status: st.status || '', created: d.created_on };
   }
-  async projects(acc) { return (await this.p.list(this.base(acc))).map(CloudflarePages.project); }
+  async projects(acc) { return (await this.p.list(this.base(acc), { perPage: 10, maxPages: 50 })).map(CloudflarePages.project); }
   async project(acc, name) { return CloudflarePages.project(await this.p.call('GET', `${this.base(acc)}/${this.name(name)}`)); }
   /**
    * Create a project. With `git` ({provider, owner, repo, buildCommand, outputDir, rootDir}) Cloudflare builds it from that repository
@@ -296,7 +298,7 @@ class CloudflarePages {
     return CloudflarePages.project(await this.p.call('POST', this.base(acc), body));
   }
   async deleteProject(acc, name) { await this.p.call('DELETE', `${this.base(acc)}/${this.name(name)}`); }
-  async deployments(acc, name) { return (await this.p.list(`${this.base(acc)}/${this.name(name)}/deployments`)).map(CloudflarePages.deployment); }
+  async deployments(acc, name) { return (await this.p.list(`${this.base(acc)}/${this.name(name)}/deployments`, { perPage: 10, maxPages: 10 })).map(CloudflarePages.deployment); }
   /** A new build of a project that is connected to a Git repository (branch optional). */
   async deploy(acc, name, branch) {
     const b = branch ? String(branch).trim() : '';
@@ -347,7 +349,7 @@ class CloudflarePages {
     const d = CloudflarePages.deployment(await this.p.call('POST', `${this.base(acc)}/${proj}/deployments`, form, { timeout: 120000 }));
     return { ...d, files: entries.length, uploaded: todo.length };
   }
-  async domains(acc, name) { return (await this.p.list(`${this.base(acc)}/${this.name(name)}/domains`)).map((d) => ({ name: d.name, status: d.status, error: (d.validation_data && d.validation_data.error_message) || (d.verification_data && d.verification_data.error_message) || '' })); }
+  async domains(acc, name) { return (await this.p.list(`${this.base(acc)}/${this.name(name)}/domains`, { perPage: 0, maxPages: 1 })).map((d) => ({ name: d.name, status: d.status, error: (d.validation_data && d.validation_data.error_message) || (d.verification_data && d.verification_data.error_message) || '' })); }
   async addDomain(acc, name, domain) {
     const d = String(domain || '').trim().toLowerCase().replace(/\.$/, '');
     if (!DOMAIN_RE.test(d)) throw httpError(400, 'Enter a domain name like www.example.com');

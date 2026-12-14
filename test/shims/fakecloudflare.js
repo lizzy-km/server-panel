@@ -45,6 +45,8 @@ function startFakeCloudflare(TOKEN, state) {
         if (p === '/accounts') return send(200, [{ id: 'acc1', name: 'My Account' }], { result_info: { total_pages: 1 } });
         const pm = p.match(/^\/accounts\/acc1\/pages\/projects(?:\/([\w-]+))?(?:\/(deployments|domains|upload-token)(?:\/([\w.-]+))?(?:\/(retry|rollback))?)?$/);
         if (pm) {
+          // like the real API: Pages lists refuse a large per_page
+          if (req.method === 'GET' && Number(u.searchParams.get('per_page') || 0) > 10) return send(400, null, { errors: [{ code: 8000024, message: 'Invalid list options provided. Review the `page` or `per_page` parameter.' }] });
           const pages = cfState.pages || (cfState.pages = { projects: [], deployments: {}, domains: {} });
           const [, name, sec, sid, action] = pm;
           if (!name) {
