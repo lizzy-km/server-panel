@@ -520,7 +520,6 @@ function render() {
     h('div', { class: 'nav' },
       loginless ? null : h('a', { href: '#', onclick: (e) => { e.preventDefault(); accountDialog(); } }, icon('user'), `${state.user.username} (${state.user.role})`),
       isStateless() && state.user.role === 'admin' ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); lockPanel(); } }, icon('user'), 'Lock panel') : null,
-      h('a', { href: 'https://github.com/lizzy-km/server-panel', target: '_blank', rel: 'noopener noreferrer' }, icon('code'), 'Source code ↗'),
       h('a', { href: '#', onclick: (e) => { e.preventDefault(); toggleTheme(); } }, icon('theme'), 'Toggle theme'),
       loginless ? null :
       h('a', { href: '#', onclick: async (e) => { e.preventDefault(); BrowserVault.lock(); try { await api('/api/logout', { method: 'POST' }); } catch { /* ignore */ } state.user = null; render(); } }, icon('signout'), 'Sign out')));
