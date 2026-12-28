@@ -446,6 +446,7 @@ const NAV = [
   { id: 'cron', label: 'Cron jobs', icon: 'cron', group: 'system', admin: true, page: () => pageCron() },
   { id: 'files', label: 'Files', icon: 'files', group: 'system', admin: true, page: () => pageFiles() },
   { id: 'terminal', label: 'Terminal', icon: 'terminal', group: 'system', admin: true, page: () => pageTerminal() },
+  { id: 'claude', label: 'Claude', icon: 'terminal', group: 'system', admin: true, page: () => pageClaude() },
   { id: 'deploy', label: 'Deploy', icon: 'deploy', group: 'apps', page: () => pageDeploy() },
   { id: 'domains', label: 'Domains', icon: 'domains', group: 'apps', page: () => pageDomains() },
   { id: 'dns', label: 'DNS & Email', icon: 'dns', group: 'apps', admin: true, page: () => pageDns() },

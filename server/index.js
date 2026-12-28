@@ -26,6 +26,7 @@ const swap = require('./lib/swap');
 const pins = require('../public/pins.js'); // the same module the Files page uses, so what is stored is checked by the rules the page follows
 const { SecurityManager } = require('./lib/security');
 const { SshConfigManager } = require('./lib/sshconfig');
+const { ClaudeManager } = require('./lib/claude');
 const { MysqlPanel } = require('./lib/mysqlpanel');
 const zlib = require('zlib');
 const power = require('./lib/power');
@@ -48,7 +49,7 @@ function mergeEnvText(text, vars) {
 function createApp(overrides = {}) {
   const config = { ...loadConfig(), ...overrides };
   const defaults = {
-    users: [], sessions: {}, servers: [], apps: [], sites: [], deploys: [], laravel: [], registries: [], filePins: {}, backups: [], dnsAccounts: [], dbconns: [], settings: { alerts: { cpu: 90, mem: 90, disk: 90 } },
+    users: [], sessions: {}, servers: [], apps: [], sites: [], deploys: [], laravel: [], registries: [], filePins: {}, backups: [], claudeContent: [], dnsAccounts: [], dbconns: [], settings: { alerts: { cpu: 90, mem: 90, disk: 90 } },
   };
   // stateless: nothing is written under the data folder; scratch files (deploy logs, DB safety dumps) go to a temp folder removed on exit
   if (config.stateless) {
@@ -89,6 +90,7 @@ function createApp(overrides = {}) {
     t.dnsm = new DnsManager({ store, vault, domains: t.domains, config });
     t.laravel = new LaravelManager({ store, servers: t.servers, config, runner: t.deploy.runner });
     t.databases = new DatabaseManager({ servers: t.servers, config });
+    t.claude = new ClaudeManager({ store, servers: t.servers, runner: t.deploy.runner });
     t.compose = new ComposeManager({ config });
     t.registry = new RegistryManager({ store, vault });
     t.sshconfig = new SshConfigManager({ servers: t.servers, config });
@@ -114,8 +116,8 @@ function createApp(overrides = {}) {
     set(_, p, v) { cur()[k][p] = v; return true; },
     has(_, p) { return p in cur()[k]; },
   });
-  const [store, audit, vault, servers, deploy, domains, dnsm, laravel, databases, compose, registry, sshconfig, mysqlp, security, backups] = [
-    'store', 'audit', 'vault', 'servers', 'deploy', 'domains', 'dnsm', 'laravel', 'databases', 'compose', 'registry', 'sshconfig', 'mysqlp', 'security', 'backups',
+  const [store, audit, vault, servers, deploy, domains, dnsm, laravel, databases, compose, registry, sshconfig, mysqlp, security, backups, claude] = [
+    'store', 'audit', 'vault', 'servers', 'deploy', 'domains', 'dnsm', 'laravel', 'databases', 'compose', 'registry', 'sshconfig', 'mysqlp', 'security', 'backups', 'claude',
   ].map(tenantProxy);
   const tenantOf = (token) => (config.stateless && token ? tenants.get(sha(token)) || null : null);
   const hasState = (token) => !!tenantOf(token);
@@ -319,6 +321,7 @@ function createApp(overrides = {}) {
     const id = q(ctx, 'id');
     const rec = servers.removePrivate(ownerOf(ctx), id);
     deploy.forgetServer(id);
+    claude.forgetServer(id);
     if (store.data.filePins && store.data.filePins[id]) { delete store.data.filePins[id]; store.save(); }
     note(ctx, 'server_remove', `${rec.name} (browser-only)`);
     return { ok: true };
@@ -348,6 +351,7 @@ function createApp(overrides = {}) {
     const rec = servers.records.find((r) => r.id === id);
     servers.remove(id);
     deploy.forgetServer(id);
+    claude.forgetServer(id);
     if (store.data.filePins && store.data.filePins[id]) { delete store.data.filePins[id]; store.save(); } // its pins go with it
     note(ctx, 'server_remove', rec ? rec.name : id);
     return { ok: true };
@@ -680,6 +684,36 @@ function createApp(overrides = {}) {
   });
 
 
+  // --- Claude Code content generation (runs on the server, so it is off wherever the Terminal is) ---
+  const claudeAllowed = () => { if (!config.enableExec) throw httpError(403, 'Command execution is disabled (PANEL_ENABLE_EXEC=false)'); };
+  scoped('GET', '/api/claude/status', 'admin', async (ctx) => { claudeAllowed(); return claude.status(ctx.srv.host); });
+  scoped('GET', '/api/claude/content', 'admin', async (ctx) => ({ items: claude.list(ctx.srv.id) }));
+  scoped('POST', '/api/claude/install', 'admin', async (ctx) => {
+    claudeAllowed();
+    const r = await claude.install(ctx.srv.id);
+    note(ctx, 'claude_install');
+    return r;
+  });
+  scoped('POST', '/api/claude/generate', 'admin', async (ctx) => {
+    claudeAllowed();
+    const r = await claude.generate(ctx.srv.id, await readJson(ctx.req), ctx.user.username);
+    note(ctx, 'claude_generate', r.title);
+    return r;
+  });
+  scoped('POST', '/api/claude/delete', 'admin', async (ctx) => {
+    claudeAllowed();
+    const b = await readJson(ctx.req);
+    await claude.remove(ctx.srv.id, String(b.id || ''));
+    note(ctx, 'claude_delete');
+    return { ok: true };
+  });
+  scoped('POST', '/api/claude/signout', 'admin', async (ctx) => {
+    claudeAllowed();
+    await claude.signOut(ctx.srv.host);
+    note(ctx, 'claude_signout');
+    return { ok: true };
+  });
+
   // --- deploy: server readiness, apps, releases, history ---
   const inServer = (ctx, rec) => { if (rec.serverId !== ctx.srv.id) throw httpError(404, 'Unknown app on this server'); return rec; };
   const appOf = (ctx, id) => inServer(ctx, deploy.find(id));
@@ -698,6 +732,8 @@ function createApp(overrides = {}) {
     const r = deploy.runner.read(id, Number(q(ctx, 'offset', 0)) || 0);
     const rd = laravel.redeployRecord(id); // a Laravel re-deploy: give the viewer its result and hint (for example "needs PHP 8.4")
     if (rd) r.deploy = { status: rd.status === 'ok' ? 'success' : rd.status, hint: rd.hint || '' };
+    const install = claude.installs.get(id);
+    if (install) r.deploy = { status: install, hint: '' };
     return r;
   });
 
