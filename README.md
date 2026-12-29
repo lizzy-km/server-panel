@@ -140,6 +140,11 @@ INSERT INTO claude_jobs (prompt) VALUES (?);                      -- keep the ne
 SELECT status, result, error FROM claude_jobs WHERE id = ?;       -- repeat until status is 'done' or 'failed'
 ```
 
+**A database on your own computer (WAMP), for testing:** choose *On my own computer* on the worker card. The panel prints the SQL to run
+once in phpMyAdmin (it creates `claude_jobs` and a user that can only read and update it) and the `ssh -R` command that makes your
+database reachable on the server's `127.0.0.1`. Keep that window open: jobs wait while it is closed. The server needs only the `mysql`
+client, not a database server.
+
 Anyone who can insert into the table spends your API credit: never insert unchecked, unlimited user input, and set a spend limit.
 
 ## Deploying apps (any framework)

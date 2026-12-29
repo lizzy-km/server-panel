@@ -7,7 +7,8 @@
  *  - 'key': an Anthropic API key, written to a root-only file on the server and not kept by the panel. Needed when the prompts come
  *    from an app's users (Anthropic's terms do not allow serving them from a Pro / Max plan).
  *  - 'plan': the sign-in already made on the server with `claude auth login`, for the plan owner's own jobs. The panel never sees it.
- * The worker's database user can only read and update claude_jobs.
+ * The queue is in MariaDB / MySQL on the server, or in one on the person's own computer (WAMP) that a reverse SSH tunnel makes
+ * reachable on the server's 127.0.0.1. The worker's database user can only read and update claude_jobs.
  */
 const crypto = require('crypto');
 const { httpError } = require('./auth');
@@ -19,6 +20,8 @@ const PATHS = { unit: `/etc/systemd/system/${UNIT}`, env: '/etc/panel-claude-wor
 const DB_USER = 'claude_worker';
 const DB_RE = /^[A-Za-z0-9_][A-Za-z0-9_$-]{0,62}$/;
 const KEY_RE = /^sk-ant-api[A-Za-z0-9_-]{10,300}$/;
+const USER_RE = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
+const PASS_RE = /^[A-Za-z0-9_-]{12,128}$/; // safe in a shell script and in a systemd environment file
 const SYSTEM_DBS = ['mysql', 'information_schema', 'performance_schema', 'sys'];
 
 const TABLE_SQL = `CREATE TABLE IF NOT EXISTS claude_jobs (
@@ -36,7 +39,8 @@ const TABLE_SQL = `CREATE TABLE IF NOT EXISTS claude_jobs (
 const WORKER_SCRIPT = `#!/usr/bin/env bash
 # Installed by Server Panel: runs the prompts in claude_jobs, one at a time.
 set -u
-db() { mysql -u ${DB_USER} -D "$DB_NAME" -N -B --raw --default-character-set=utf8mb4 "$@"; }
+# DB_PORT is set when the database is reached through a tunnel (TCP on 127.0.0.1); otherwise the local socket is used
+db() { mysql \${DB_PORT:+--protocol=TCP -h 127.0.0.1 -P $DB_PORT --connect-timeout=10} -u "\${DB_USER:-${DB_USER}}" -D "$DB_NAME" -N -B --raw --default-character-set=utf8mb4 "$@"; }
 hex() { head -c "$2" "$1" | od -An -v -tx1 | tr -d ' \\n'; }
 work="$(mktemp -d)" || exit 1
 trap 'rm -rf "$work"' EXIT
@@ -57,7 +61,13 @@ while true; do
     cat out err >why; [ -s why ] || echo "Claude failed (exit $code)" >why
     printf "UPDATE claude_jobs SET status='failed', error=CONVERT(X'%s' USING utf8mb4) WHERE id=%s;\\n" "$(hex why 4000)" "$id" >sql
   fi
-  db <sql || echo "could not save the result of job $id" >&2
+  # the tunnel may drop while Claude is writing: keep the answer and try again for a while
+  tries=0
+  until db <sql; do
+    tries=$((tries + 1))
+    if [ $tries -ge 120 ]; then echo "could not save the result of job $id" >&2; break; fi
+    sleep 5
+  done
 done
 `;
 
@@ -67,15 +77,49 @@ function checkDatabase(v) {
   return db;
 }
 
-/** Live-job script. Secrets are inside it, and it travels on stdin: they never appear in a process list or in the job log. */
-function installScript({ useSudo }, { database, apiKey, auth = 'key' }, paths = PATHS) {
+/** Where the queue is: on the server, or on the person's computer behind a tunnel. */
+function checkTarget({ database, location = 'server', port, dbUser, dbPassword }) {
   const db = checkDatabase(database);
+  if (location === 'server') return { db, tunnel: false };
+  if (location !== 'computer') throw httpError(400, 'Choose where the database is');
+  const p = Number(port);
+  if (!Number.isInteger(p) || p < 1024 || p > 65535) throw httpError(400, 'The tunnel port is a number from 1024 to 65535');
+  const user = String(dbUser || '');
+  if (!USER_RE.test(user) || user.toLowerCase() === 'root') throw httpError(400, 'Use the database user made for the worker (not root): letters, digits and underscores');
+  const password = String(dbPassword || '');
+  if (password && !PASS_RE.test(password)) throw httpError(400, 'Database password: 12-128 letters, digits, - and _');
+  return { db, tunnel: true, port: p, user, password };
+}
+
+/** Live-job script. Secrets are inside it, and it travels on stdin: they never appear in a process list or in the job log. */
+function installScript({ useSudo }, input, paths = PATHS) {
+  const { apiKey, auth = 'key' } = input;
+  const t = checkTarget(input);
+  const { db } = t;
   if (auth !== 'key' && auth !== 'plan') throw httpError(400, 'Choose the API key or the plan sign-in');
   const plan = auth === 'plan';
   const key = plan ? '' : String(apiKey || '').trim();
   if (key && !KEY_RE.test(key)) throw httpError(400, 'That is not an Anthropic API key (it starts with sk-ant-api). To use a Pro or Max plan, choose that sign-in instead: do not paste a token.');
-  const password = crypto.randomBytes(24).toString('base64url');
+  const password = t.tunnel ? t.password : crypto.randomBytes(24).toString('base64url');
   const end = `PANEL_EOF_${crypto.randomBytes(12).toString('hex')}`;
+  const database = t.tunnel
+    ? `step "Checking the database on your computer (the tunnel must be open)"
+DB_PASS='${password}'
+[ -n "$DB_PASS" ] || DB_PASS="$(priv sed -n 's/^MYSQL_PWD=//p' ${paths.env} 2>/dev/null || true)"
+[ -n "$DB_PASS" ] || { echo "!! Enter the database password."; exit 1; }
+if ! MYSQL_PWD="$DB_PASS" mysql --protocol=TCP -h 127.0.0.1 -P ${t.port} --connect-timeout=10 -u '${t.user}' -D '${db}' -N -e 'SELECT COUNT(*) FROM claude_jobs' >/dev/null; then
+  echo "!! Could not read ${db}.claude_jobs through port ${t.port}. Check that the tunnel is open on your computer and that the SQL from the panel was run."
+  exit 1
+fi`
+    : `step "Creating the claude_jobs table and a database user that can only work on it"
+priv mysql -D '${db}' <<'${end}'
+${TABLE_SQL}
+CREATE USER IF NOT EXISTS '${DB_USER}'@'localhost' IDENTIFIED BY '${password}';
+ALTER USER '${DB_USER}'@'localhost' IDENTIFIED BY '${password}';
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${DB_USER}'@'localhost';
+GRANT SELECT, UPDATE ON \`${db}\`.claude_jobs TO '${DB_USER}'@'localhost';
+${end}
+DB_PASS='${password}'`;
   return `set -euo pipefail
 USE_SUDO=${useSudo ? 1 : 0}
 ${PRIV}
@@ -91,20 +135,13 @@ KEY_LINE=''`
 [ -n "$KEY" ] || KEY="$(priv sed -n 's/^ANTHROPIC_API_KEY=//p' ${paths.env} 2>/dev/null || true)"
 [ -n "$KEY" ] || { echo "!! Enter an Anthropic API key."; exit 1; }
 KEY_LINE="ANTHROPIC_API_KEY=$KEY"`}
-step "Creating the claude_jobs table and a database user that can only work on it"
-priv mysql -D '${db}' <<'${end}'
-${TABLE_SQL}
-CREATE USER IF NOT EXISTS '${DB_USER}'@'localhost' IDENTIFIED BY '${password}';
-ALTER USER '${DB_USER}'@'localhost' IDENTIFIED BY '${password}';
-REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${DB_USER}'@'localhost';
-GRANT SELECT, UPDATE ON \`${db}\`.claude_jobs TO '${DB_USER}'@'localhost';
-${end}
+${database}
 step "Saving the worker's settings in a file only root can read"
 priv install -m 600 /dev/null ${paths.env}
 priv tee ${paths.env} >/dev/null <<ENV
 $KEY_LINE
-MYSQL_PWD=${password}
-DB_NAME=${db}
+MYSQL_PWD=$DB_PASS
+DB_NAME=${db}${t.tunnel ? `\nDB_PORT=${t.port}\nDB_USER=${t.user}` : ''}
 CLAUDE_BIN=$CLAUDE_BIN
 ENV
 step "Installing the worker service (runs as $RUN_AS)"
@@ -113,7 +150,7 @@ ${WORKER_SCRIPT}${end}
 priv chmod 755 ${paths.bin}
 priv tee ${paths.unit} >/dev/null <<UNIT
 # database=${db}
-# auth=${auth}
+# auth=${auth}${t.tunnel ? `\n# port=${t.port}\n# user=${t.user}` : ''}
 [Unit]
 Description=Claude worker (Server Panel)
 After=network-online.target mariadb.service mysqld.service
@@ -134,7 +171,7 @@ priv systemctl enable ${UNIT}
 priv systemctl restart ${UNIT}
 sleep 3
 priv systemctl is-active --quiet ${UNIT} || { echo "!! The worker did not stay up:"; priv journalctl -u ${UNIT} -n 20 --no-pager; exit 1; }
-echo "Done. Your backend can now insert prompts into ${db}.claude_jobs."
+echo "Done. Your backend can now insert prompts into ${db}.claude_jobs${t.tunnel ? ' on your computer. Jobs wait while the tunnel is closed' : ''}."
 `;
 }
 
@@ -146,22 +183,36 @@ step "Removing the worker"
 priv systemctl disable --now ${UNIT} 2>/dev/null || true
 priv rm -f ${paths.unit} ${paths.env} ${paths.bin}
 priv systemctl daemon-reload
-priv mysql -e "DROP USER IF EXISTS '${DB_USER}'@'localhost';" || true
+priv mysql -e "DROP USER IF EXISTS '${DB_USER}'@'localhost';" 2>/dev/null || true
 echo "Done. The claude_jobs table and its rows are kept."
 `;
 }
 
 const unhex = (h) => (h && h !== 'NULL' ? Buffer.from(h, 'hex').toString('utf8') : '');
 
+const LIST_SQL = 'SELECT id, status, created_at, HEX(LEFT(prompt, 300)), HEX(LEFT(result, 20000)), HEX(LEFT(error, 1000)) FROM claude_jobs ORDER BY id DESC LIMIT 30;';
+
+/** Read the queue on the person's computer as the worker's own user: its password stays in the root-only file on the server. */
+async function tunnelRows(host, { port, user, database }) {
+  const script = `USE_SUDO=${host.useSudo ? 1 : 0}
+${PRIV}
+export MYSQL_PWD="$(priv sed -n 's/^MYSQL_PWD=//p' ${PATHS.env})"
+mysql --protocol=TCP -h 127.0.0.1 -P ${port} --connect-timeout=8 -u '${user}' -D '${database}' -N -B -e '${LIST_SQL.slice(0, -1)}'
+`;
+  const r = await host.run('bash', ['-s'], { stdin: script, timeout: 20000 });
+  if (!r.ok) throw httpError(502, 'Cannot reach the database on your computer. Is the SSH tunnel open?');
+  return r.stdout.split('\n').filter(Boolean).map((l) => l.split('\t'));
+}
+
 async function status(host, databases) {
-  const r = await host.run('bash', ['-c', `sed -n 's/^# database=//p;s/^# auth=//p' ${PATHS.unit} 2>/dev/null; echo "state=$(systemctl is-active ${UNIT} 2>/dev/null)"`], { timeout: 20000 });
-  const lines = r.stdout.split('\n');
-  const state = (lines.find((l) => l.startsWith('state=')) || '').slice(6);
-  const database = DB_RE.test(lines[0]) ? lines[0] : null;
-  const out = { installed: !!database, active: state === 'active', database, auth: database ? (lines[1] === 'plan' ? 'plan' : 'key') : null, jobs: [], error: null };
+  const r = await host.run('bash', ['-c', `sed -n 's/^# \\([a-z]*=\\)/\\1/p' ${PATHS.unit} 2>/dev/null; echo "state=$(systemctl is-active ${UNIT} 2>/dev/null)"`], { timeout: 20000 });
+  const v = Object.fromEntries(r.stdout.split('\n').filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+  const database = DB_RE.test(v.database || '') ? v.database : null;
+  const tunnel = !!database && /^\d{4,5}$/.test(v.port || '') && USER_RE.test(v.user || '');
+  const out = { installed: !!database, active: v.state === 'active', database, auth: database ? (v.auth === 'plan' ? 'plan' : 'key') : null, location: database ? (tunnel ? 'computer' : 'server') : null, port: tunnel ? Number(v.port) : null, user: tunnel ? v.user : null, jobs: [], error: null };
   if (database) {
     try {
-      const rows = await databases.sql(host, 'mysql', 'SELECT id, status, created_at, HEX(LEFT(prompt, 300)), HEX(LEFT(result, 20000)), HEX(LEFT(error, 1000)) FROM claude_jobs ORDER BY id DESC LIMIT 30;', { db: database });
+      const rows = tunnel ? await tunnelRows(host, out) : await databases.sql(host, 'mysql', LIST_SQL, { db: database });
       out.jobs = rows.map(([id, st, createdAt, p, result, error]) => ({ id: Number(id), status: st, createdAt, prompt: unhex(p), result: unhex(result), error: unhex(error) }));
     } catch (e) { out.error = e.message; }
   }
@@ -174,6 +225,7 @@ async function addJob(host, databases, prompt) {
   if (!text || text.length > 20000) throw httpError(400, 'Write a prompt (up to 20,000 characters)');
   const s = await status(host, databases);
   if (!s.installed) throw httpError(409, 'Install the worker first');
+  if (s.location === 'computer') throw httpError(409, 'Add the job on your computer (phpMyAdmin): the worker’s user cannot insert');
   await databases.sql(host, 'mysql', `INSERT INTO claude_jobs (prompt) VALUES (CONVERT(X'${Buffer.from(text).toString('hex')}' USING utf8mb4));`, { db: s.database });
 }
 

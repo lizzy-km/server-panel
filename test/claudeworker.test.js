@@ -32,3 +32,13 @@ test('worker: the plan sign-in stores no key, and a pasted token is refused', ()
   assert.match(s, /# auth=plan/);
   assert.throws(() => W.installScript({ useSudo: false }, { database: 'shop', auth: 'token' }), /API key or the plan/);
 });
+
+test('worker: a database on the own computer goes over TCP, creates nothing there, and root is refused', () => {
+  const ok = { database: 'shop', location: 'computer', port: 13306, dbUser: 'claude_worker', dbPassword: 'abcdefghijkl', auth: 'plan' };
+  const s = W.installScript({ useSudo: true }, ok);
+  bashOk(s);
+  assert.match(s, /--protocol=TCP -h 127\.0\.0\.1 -P 13306/);
+  assert.match(s, /DB_PORT=13306\nDB_USER=claude_worker/);
+  assert.equal(/CREATE USER|priv mysql/.test(s), false);
+  for (const bad of [{ dbUser: 'root' }, { dbUser: "a'b" }, { port: 80 }, { port: '1; reboot' }, { dbPassword: "x'; reboot #abcdef" }, { location: 'moon' }]) assert.throws(() => W.installScript({ useSudo: false }, { ...ok, ...bad }));
+});
