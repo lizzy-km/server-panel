@@ -2065,13 +2065,15 @@ function pageFiles() {
     const ta = h('textarea', { class: 'editor', spellcheck: false, value: data.content, 'aria-label': `Contents of ${path}` });
     const badge = h('span', { class: 'badge warn hidden' }, 'unsaved changes');
     const info = h('span', { class: 'muted', style: { fontSize: '12px' } });
-    const wrap = h('input', { type: 'checkbox', class: 'switch', id: 'ed-wrap', 'aria-label': 'Wrap long lines', onchange: () => { ta.style.whiteSpace = wrap.checked ? 'pre-wrap' : 'pre'; } });
+    const wrap = h('input', { type: 'checkbox', class: 'switch', id: 'ed-wrap', 'aria-label': 'Wrap long lines', onchange: () => { ta.style.whiteSpace = wrap.checked ? 'pre-wrap' : 'pre'; if (script) script.refresh(wrap.checked); } });
     ta.style.whiteSpace = 'pre';
+    const script = isShellScript(path, data.content) ? shellEditor(ta) : null;
     const dirty = () => ta.value !== saved;
     const refresh = () => {
       const v = ta.value; const pos = ta.selectionStart; const before = v.slice(0, pos).split('\n');
       info.textContent = `${v.split('\n').length} lines · ${fmt.bytes(new Blob([v]).size)} · line ${before.length}, column ${before[before.length - 1].length + 1}`;
       badge.classList.toggle('hidden', !dirty());
+      if (script) script.refresh(wrap.checked);
     };
     ['input', 'keyup', 'click'].forEach((ev) => ta.addEventListener(ev, refresh));
     ta.addEventListener('keydown', (e) => {
@@ -2083,7 +2085,7 @@ function pageFiles() {
     const leave = () => { if (!dirty() || window.confirm('This file has unsaved changes. Close without saving?')) return true; setTimeout(() => ta.focus(), 0); return false; };
     const dl = h('a', { class: 'btn sm', style: { textDecoration: 'none', fontSize: '12px', padding: '3px 9px' }, href: withServer('/api/files/download?path=' + encodeURIComponent(path)) }, 'Download');
     const bar = h('div', { class: 'row', style: { justifyContent: 'space-between', margin: '0 0 8px', flexWrap: 'wrap' } }, h('span', { class: 'row', style: { gap: '10px' } }, badge, info), h('span', { class: 'row', style: { gap: '10px' } }, h('label', { class: 'row', for: 'ed-wrap', style: { gap: '6px', fontSize: '12.5px' } }, wrap, 'Wrap'), dl));
-    modal(path, h('div', {}, bar, ta), { wide: true, beforeClose: leave, actions: [{ label: 'Close', onclick: (c) => { if (leave()) c(); } }] });
+    modal(path, h('div', {}, bar, script ? script.node : ta), { wide: true, beforeClose: leave, actions: [{ label: 'Close', onclick: (c) => { if (leave()) c(); } }] });
     document.querySelector('.modal .actions').prepend(save);
     refresh();
   }

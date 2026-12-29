@@ -114,6 +114,18 @@ textarea { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; f
 pre.out, .terminal-out { background: var(--code); color: var(--code-text); padding: 12px; border-radius: 10px; overflow: auto; max-height: 62vh; white-space: pre-wrap; word-break: break-all; margin: 0; }
 .terminal-out .cmd { color: #7dd3fc; } .terminal-out .err { color: #fca5a5; } .terminal-out .meta { color: #94a3b8; }
 .editor { min-height: 55vh; tab-size: 4; white-space: pre; }
+/* shell scripts: a colored copy of the text sits behind a see-through textarea; both must lay out text identically */
+.sh-editor { display: flex; height: 62vh; background: var(--code); border-radius: 10px; overflow: hidden; }
+.sh-editor pre, .sh-editor textarea { margin: 0; padding: 10px; border: 0; font: 12.5px/1.5 ui-monospace, Menlo, Consolas, monospace; tab-size: 4; letter-spacing: 0; font-variant-ligatures: none; }
+.sh-nums { overflow: hidden; text-align: right; min-width: 46px; color: #64748b; border-right: 1px solid #1e293b !important; user-select: none; }
+.sh-area { position: relative; flex: 1; min-width: 0; }
+.sh-area pre, .sh-area textarea { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; overflow: scroll; white-space: pre; border-radius: 0; }
+.sh-area pre { color: var(--code-text); pointer-events: none; }
+.sh-area textarea { background: transparent; color: transparent; caret-color: #fff; resize: none; }
+.sh-editor.wrap .sh-nums { display: none; }
+.sh-editor.wrap .sh-area pre { white-space: pre-wrap; overflow-wrap: break-word; }
+.sh-editor.wrap .sh-area textarea { overflow-wrap: break-word; }
+.sh-comment { color: #7c8aa5; } .sh-string { color: #86efac; } .sh-var { color: #fcd34d; } .sh-word { color: #93c5fd; }
 .crumbs { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
 .crumbs a { cursor: pointer; padding: 2px 6px; border-radius: 6px; text-decoration: none; }
 .crumbs a:hover { background: var(--panel2); }
