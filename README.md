@@ -125,7 +125,13 @@ Started from the command line, the panel runs **stateless** (set `PANEL_STATELES
 ## Sending prompts to Claude from your backend
 
 **Claude → Worker for your backend** installs a service that runs prompts from a queue. It needs Claude Code and MariaDB/MySQL on that
-server, and an **Anthropic API key** (a Pro or Max sign-in is not for automated use). Choose your app's database and press *Install worker*.
+server. Choose your app's database, how Claude signs in, and press *Install worker*:
+
+- **Anthropic API key** for production, when the prompts come from your app or its users.
+- **Pro or Max sign-in** (the `claude auth login` already made on that server) for testing with your own prompts.
+  To go to production, choose the API key on the same card and press *Update worker*. Anthropic's terms do not allow
+  serving other people's requests from a plan. Jobs count against the plan's limits.
+
 The panel creates `claude_jobs`, a database user limited to that table, and `panel-claude-worker.service`, which runs one job at a time
 with no tools (Claude can only write text). Your backend uses its own database user:
 

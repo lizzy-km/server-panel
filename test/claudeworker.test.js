@@ -22,3 +22,13 @@ test('worker: only an API key is accepted, and only an own database', () => {
   for (const apiKey of ['sk-ant-oat01-aaaaaaaaaaaaaaaa', 'password', `${KEY}'; rm -rf / #`, `${KEY}\nX=1`]) assert.throws(() => W.installScript({ useSudo: false }, { database: 'shop', apiKey }), /API key/);
   for (const database of ['', 'mysql', '--help', 'a`b', "a'b"]) assert.throws(() => W.installScript({ useSudo: false }, { database, apiKey: KEY }), /your own databases/);
 });
+
+test('worker: the plan sign-in stores no key, and a pasted token is refused', () => {
+  const s = W.installScript({ useSudo: false }, { database: 'shop', auth: 'plan', apiKey: KEY });
+  bashOk(s);
+  assert.equal(s.includes(KEY), false);
+  assert.equal(s.includes('ANTHROPIC_API_KEY='), false);
+  assert.match(s, /claude auth status/);
+  assert.match(s, /# auth=plan/);
+  assert.throws(() => W.installScript({ useSudo: false }, { database: 'shop', auth: 'token' }), /API key or the plan/);
+});

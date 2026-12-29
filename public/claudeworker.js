@@ -9,6 +9,10 @@ function claudeWorkerCard(sv) {
   onLeave(() => clearTimeout(timer));
 
   const database = h('select', {});
+  const signIn = h('select', { onchange: () => showSignIn() }, h('option', { value: 'key' }, 'Anthropic API key: for production'), h('option', { value: 'plan' }, 'Pro or Max sign-in on this server: for your own testing'));
+  const keyField = h('div', { class: 'field' });
+  const planNote = h('div', { class: 'alert warn', style: { marginBottom: '10px' } }, 'For testing with prompts you send yourself. Switch to an API key before production: answering your app’s users from a Pro or Max plan breaks Anthropic’s terms and can get the account restricted. Jobs count against your plan’s usage limits, and fail when the limit is reached or the sign-in expires. Sign in first (Setup, above).');
+  const showSignIn = () => { keyField.classList.toggle('hidden', signIn.value !== 'key'); planNote.classList.toggle('hidden', signIn.value !== 'plan'); };
   const apiKey = h('input', { type: 'password', autocomplete: 'off', placeholder: 'sk-ant-api…' });
   const job = async (title, url, payload) => {
     try { const r = await api(url, { method: 'POST', body: payload || {} }); apiKey.value = ''; logModal(title, { url: `/api/jobs/log?id=${r.id}`, onDone: load }); } catch (e) { fail(e); }
@@ -45,14 +49,21 @@ function claudeWorkerCard(sv) {
       if (engines.some((e) => e.engine === 'mysql' && e.running)) dbs = (await api('/api/db/overview?engine=mysql')).databases.filter((d) => !d.system).map((d) => d.name);
     } catch (e) { body.replaceChildren(h('div', { class: 'notice' }, e.message)); return; }
     database.replaceChildren(...dbs.map((d) => h('option', { value: d, selected: d === s.database }, d)));
+    if (s.auth) signIn.value = s.auth;
+    keyField.replaceChildren(h('label', {}, 'Anthropic API key'), apiKey,
+      h('div', { class: 'muted', style: { fontSize: '12px' } }, `${s.auth === 'key' ? 'Leave empty to keep the saved key. ' : ''}Kept on the server in a root-only file, not in the panel. Jobs are billed to this key: set a spend limit in the Claude Console.`));
+    showSignIn();
     body.replaceChildren(...[
-      s.installed ? h('p', {}, h('span', { class: 'badge ' + (s.active ? 'ok' : 'bad') }, s.active ? 'running' : 'stopped'), ` watching ${s.database}.claude_jobs`) : null,
+      s.installed ? h('p', {}, h('span', { class: 'badge ' + (s.active ? 'ok' : 'bad') }, s.active ? 'running' : 'stopped'), ` watching ${s.database}.claude_jobs, signed in with ${s.auth === 'plan' ? 'the Pro / Max plan' : 'an API key'}`) : null,
       !dbs.length ? h('div', { class: 'notice' }, 'This needs MariaDB / MySQL running on this server, with a database of your own (Databases page).') : h('div', {},
         h('div', { class: 'field' }, h('label', {}, 'Database your backend uses'), database),
-        h('div', { class: 'field' }, h('label', {}, 'Anthropic API key'), apiKey,
-          h('div', { class: 'muted', style: { fontSize: '12px' } }, `${s.installed ? 'Leave empty to keep the saved key. ' : ''}Kept on the server in a root-only file, not in the panel. Jobs are billed to this key: set a spend limit in the Claude Console.`)),
+        h('div', { class: 'field' }, h('label', {}, 'Claude signs in with'), signIn),
+        keyField, planNote,
         h('div', { class: 'row', style: { gap: '8px' } },
-          h('button', { class: 'primary', cmd: 'create claude_jobs; install and start panel-claude-worker.service', onclick: () => job('Installing the worker', '/api/claude/worker/install', { database: database.value, apiKey: apiKey.value }) }, s.installed ? 'Update worker' : 'Install worker'),
+          h('button', { class: 'primary', cmd: 'create claude_jobs; install and start panel-claude-worker.service', onclick: () => {
+            if (signIn.value === 'plan') { confirmDialog('Run the worker on your Pro or Max plan?', 'For testing with your own prompts. Do not let your app’s users send prompts through it: switch to an API key for production.', 'This is for testing', false).then((ok) => { if (ok) job('Installing the worker', '/api/claude/worker/install', { database: database.value, auth: 'plan' }); }); return; }
+            job('Installing the worker', '/api/claude/worker/install', { database: database.value, auth: 'key', apiKey: apiKey.value });
+          } }, s.installed ? 'Update worker' : 'Install worker'),
           s.installed ? h('button', { class: 'danger', cmd: 'systemctl disable --now panel-claude-worker', onclick: async () => {
             if (await confirmDialog('Remove the worker?', 'Your backend’s prompts will stay pending. The claude_jobs table is kept.', 'Remove')) job('Removing the worker', '/api/claude/worker/remove');
           } }, 'Remove worker') : null)),

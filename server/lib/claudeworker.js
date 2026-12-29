@@ -3,8 +3,11 @@
  * A queue for a backend: it inserts a prompt into claude_jobs (MariaDB / MySQL on the managed server), a small systemd service on that
  * server runs it with Claude Code and writes the answer back to the row. One job at a time.
  *
- * The worker signs in with an Anthropic API key, not a claude.ai plan (automated use). The key is written to a root-only file on the
- * server and is not kept by the panel. The worker's database user can only read and update claude_jobs.
+ * The worker signs in one of two ways:
+ *  - 'key': an Anthropic API key, written to a root-only file on the server and not kept by the panel. Needed when the prompts come
+ *    from an app's users (Anthropic's terms do not allow serving them from a Pro / Max plan).
+ *  - 'plan': the sign-in already made on the server with `claude auth login`, for the plan owner's own jobs. The panel never sees it.
+ * The worker's database user can only read and update claude_jobs.
  */
 const crypto = require('crypto');
 const { httpError } = require('./auth');
@@ -65,10 +68,12 @@ function checkDatabase(v) {
 }
 
 /** Live-job script. Secrets are inside it, and it travels on stdin: they never appear in a process list or in the job log. */
-function installScript({ useSudo }, { database, apiKey }, paths = PATHS) {
+function installScript({ useSudo }, { database, apiKey, auth = 'key' }, paths = PATHS) {
   const db = checkDatabase(database);
-  const key = String(apiKey || '').trim();
-  if (key && !KEY_RE.test(key)) throw httpError(400, 'That is not an Anthropic API key (it starts with sk-ant-api). A Pro or Max sign-in cannot be used for automated jobs.');
+  if (auth !== 'key' && auth !== 'plan') throw httpError(400, 'Choose the API key or the plan sign-in');
+  const plan = auth === 'plan';
+  const key = plan ? '' : String(apiKey || '').trim();
+  if (key && !KEY_RE.test(key)) throw httpError(400, 'That is not an Anthropic API key (it starts with sk-ant-api). To use a Pro or Max plan, choose that sign-in instead: do not paste a token.');
   const password = crypto.randomBytes(24).toString('base64url');
   const end = `PANEL_EOF_${crypto.randomBytes(12).toString('hex')}`;
   return `set -euo pipefail
@@ -78,9 +83,14 @@ export PATH="$HOME/.local/bin:$PATH"
 CLAUDE_BIN="$(command -v claude)" || { echo "!! Claude Code is not installed for this user. Install it first."; exit 1; }
 command -v mysql >/dev/null 2>&1 || { echo "!! MariaDB / MySQL is not installed on this server."; exit 1; }
 RUN_AS="$(id -un)"
-KEY='${key}'
+${plan
+    ? `AUTH="$(claude auth status 2>/dev/null | tr -d ' \\n' || true)"
+case "$AUTH" in *'"loggedIn":true'*'"authMethod":"claude.ai"'*|*'"authMethod":"claude.ai"'*'"loggedIn":true'*) ;; *) echo "!! $RUN_AS is not signed in with a Claude plan. Sign in first (see Setup on the Claude page)."; exit 1;; esac
+KEY_LINE=''`
+    : `KEY='${key}'
 [ -n "$KEY" ] || KEY="$(priv sed -n 's/^ANTHROPIC_API_KEY=//p' ${paths.env} 2>/dev/null || true)"
 [ -n "$KEY" ] || { echo "!! Enter an Anthropic API key."; exit 1; }
+KEY_LINE="ANTHROPIC_API_KEY=$KEY"`}
 step "Creating the claude_jobs table and a database user that can only work on it"
 priv mysql -D '${db}' <<'${end}'
 ${TABLE_SQL}
@@ -89,10 +99,10 @@ ALTER USER '${DB_USER}'@'localhost' IDENTIFIED BY '${password}';
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${DB_USER}'@'localhost';
 GRANT SELECT, UPDATE ON \`${db}\`.claude_jobs TO '${DB_USER}'@'localhost';
 ${end}
-step "Saving the API key in a file only root can read"
+step "Saving the worker's settings in a file only root can read"
 priv install -m 600 /dev/null ${paths.env}
 priv tee ${paths.env} >/dev/null <<ENV
-ANTHROPIC_API_KEY=$KEY
+$KEY_LINE
 MYSQL_PWD=${password}
 DB_NAME=${db}
 CLAUDE_BIN=$CLAUDE_BIN
@@ -103,6 +113,7 @@ ${WORKER_SCRIPT}${end}
 priv chmod 755 ${paths.bin}
 priv tee ${paths.unit} >/dev/null <<UNIT
 # database=${db}
+# auth=${auth}
 [Unit]
 Description=Claude worker (Server Panel)
 After=network-online.target mariadb.service mysqld.service
@@ -143,11 +154,11 @@ echo "Done. The claude_jobs table and its rows are kept."
 const unhex = (h) => (h && h !== 'NULL' ? Buffer.from(h, 'hex').toString('utf8') : '');
 
 async function status(host, databases) {
-  const r = await host.run('bash', ['-c', `sed -n 's/^# database=//p' ${PATHS.unit} 2>/dev/null; echo "state=$(systemctl is-active ${UNIT} 2>/dev/null)"`], { timeout: 20000 });
+  const r = await host.run('bash', ['-c', `sed -n 's/^# database=//p;s/^# auth=//p' ${PATHS.unit} 2>/dev/null; echo "state=$(systemctl is-active ${UNIT} 2>/dev/null)"`], { timeout: 20000 });
   const lines = r.stdout.split('\n');
   const state = (lines.find((l) => l.startsWith('state=')) || '').slice(6);
   const database = DB_RE.test(lines[0]) ? lines[0] : null;
-  const out = { installed: !!database, active: state === 'active', database, jobs: [], error: null };
+  const out = { installed: !!database, active: state === 'active', database, auth: database ? (lines[1] === 'plan' ? 'plan' : 'key') : null, jobs: [], error: null };
   if (database) {
     try {
       const rows = await databases.sql(host, 'mysql', 'SELECT id, status, created_at, HEX(LEFT(prompt, 300)), HEX(LEFT(result, 20000)), HEX(LEFT(error, 1000)) FROM claude_jobs ORDER BY id DESC LIMIT 30;', { db: database });
