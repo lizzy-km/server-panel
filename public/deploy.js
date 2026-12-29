@@ -157,15 +157,16 @@ const fmtMb = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`)
 
 /** Ask how much swap to add, then create it as a live job. Only sizes that leave 1 GB of disk free are offered. */
 function addSwapDialog(st, onDone) {
-  const sizes = [1024, 2048, 4096, 8192].filter((mb) => st.diskFreeMb >= mb + 1024);
+  const resize = st.swapFile.exists;
+  const sizes = [512, 1024, 2048, 4096, 8192, 16384].filter((mb) => st.diskFreeMb + (resize ? st.swapFile.sizeMb : 0) >= mb + 1024 && mb !== st.swapFile.sizeMb);
   if (!sizes.length) { toast(`Not enough free disk space (${fmtMb(st.diskFreeMb)} free) for a swap file.`, true); return; }
   const pick = sizes.includes(st.recommendedMb) ? st.recommendedMb : sizes[sizes.length - 1];
   const sel = h('select', {}, sizes.map((mb) => h('option', { value: mb, selected: mb === pick }, `${fmtMb(mb)}${mb === st.recommendedMb ? ' (recommended)' : ''}`)));
-  modal('Add swap', h('div', {},
+  modal(resize ? 'Resize the swap file' : 'Add swap', h('div', {},
     h('p', {}, `This server has ${fmtMb(st.memTotalMb)} of memory. Swap is disk space the server can use when memory runs out, so a big install or build becomes slow instead of freezing the whole machine.`),
     h('div', { class: 'field' }, h('label', {}, 'Size'), sel, h('div', { class: 'muted', style: { fontSize: '12px' } }, `${fmtMb(st.diskFreeMb)} of disk is free. It is one file, /swapfile, kept after a reboot; you can remove it from here again.`))),
-    { actions: [{ label: 'Cancel', onclick: (c) => c() }, { label: 'Add swap', cls: 'primary', cmd: 'dd if=/dev/zero of=/swapfile bs=1M count=<size>\nchmod 600 /swapfile; mkswap /swapfile; swapon /swapfile\necho "/swapfile none swap sw 0 0" >> /etc/fstab\nsysctl -w vm.swappiness=10', onclick: async (close) => {
-      try { const r = await api('/api/swap/create', { method: 'POST', body: { sizeMb: Number(sel.value) } }); close(); logModal('Adding swap', { url: `/api/jobs/log?id=${r.id}`, onDone }); } catch (e) { fail(e); }
+    { actions: [{ label: 'Cancel', onclick: (c) => c() }, { label: resize ? 'Resize' : 'Add swap', cls: 'primary', cmd: 'dd if=/dev/zero of=/swapfile bs=1M count=<size>\nchmod 600 /swapfile; mkswap /swapfile; swapon /swapfile\necho "/swapfile none swap sw 0 0" >> /etc/fstab\nsysctl -w vm.swappiness=10', onclick: async (close) => {
+      try { const r = await api(resize ? '/api/swap/resize' : '/api/swap/create', { method: 'POST', body: { sizeMb: Number(sel.value) } }); close(); logModal(resize ? 'Resizing swap' : 'Adding swap', { url: `/api/jobs/log?id=${r.id}`, onDone }); } catch (e) { fail(e); }
     } }] });
 }
 
@@ -183,6 +184,12 @@ function swapCard(onChanged) {
     box.replaceChildren(
       h('h2', {}, 'Memory and swap', admin ? h('span', { class: 'row' },
         !st.swapFile.exists && st.swapTotalMb < 512 ? h('button', { class: 'sm primary', cmd: 'dd if=/dev/zero of=/swapfile bs=1M count=<size>; mkswap /swapfile; swapon /swapfile   # kept after a reboot', onclick: () => addSwapDialog(st, changed) }, 'Add swap…') : null,
+        st.swapFile.exists ? h('button', { class: 'sm', cmd: 'swapoff /swapfile; recreate it at the new size; swapon /swapfile', onclick: () => addSwapDialog(st, changed) }, 'Resize…') : null,
+        st.swappiness !== null ? h('button', { class: 'sm', cmd: 'sysctl -w vm.swappiness=<0-100>   # kept after a reboot', onclick: async () => {
+          const v = await promptDialog('Swappiness', 'How eagerly the server moves memory to swap, 0 to 100. 10 keeps programs in real memory as long as possible.', String(st.swappiness), { type: 'number' });
+          if (v === null || v === undefined || v === '') return;
+          try { const r = await api('/api/swap/swappiness', { method: 'POST', body: { value: Number(v) } }); logModal('Setting swappiness', { url: `/api/jobs/log?id=${r.id}`, onDone: changed }); } catch (e) { fail(e); }
+        } }, `Swappiness ${st.swappiness}…`) : null,
         st.swapFile.exists ? h('button', { class: 'sm danger', cmd: 'swapoff /swapfile; rm /swapfile; remove its line from /etc/fstab', onclick: async () => {
           if (!(await confirmDialog('Remove the swap file?', `Turns off and deletes /swapfile (${fmtMb(st.swapFile.sizeMb)}). Anything currently swapped out is moved back into memory first, so there must be enough free memory.`, 'Remove'))) return;
           try { const r = await api('/api/swap/remove', { method: 'POST', body: {} }); logModal('Removing swap', { url: `/api/jobs/log?id=${r.id}`, onDone: changed }); } catch (e) { fail(e); }

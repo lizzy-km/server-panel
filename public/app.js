@@ -441,6 +441,7 @@ const NAV = [
   { id: 'processes', label: 'Processes', icon: 'processes', group: 'system', page: () => pageProcesses() },
   { id: 'services', label: 'Services', icon: 'services', group: 'system', page: () => pageServices() },
   { id: 'packages', label: 'Updates', icon: 'packages', group: 'system', page: () => pagePackages() },
+  { id: 'storage', label: 'Memory & Disk', icon: 'databases', group: 'system', page: () => pageStorage() },
   { id: 'network', label: 'Network', icon: 'network', group: 'system', page: () => pageNetwork() },
   { id: 'logs', label: 'Logs', icon: 'logs', group: 'system', admin: true, page: () => pageLogs() },
   { id: 'cron', label: 'Cron jobs', icon: 'cron', group: 'system', admin: true, page: () => pageCron() },

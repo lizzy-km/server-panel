@@ -26,6 +26,7 @@ function parseStatus(text) {
     memTotalMb, memAvailableMb: n('memavailable'), swapTotalMb, swapUsedMb: Math.max(0, swapTotalMb - n('swapfree')),
     swaps, swapFile: { exists: kv.swapfile_exists === '1', active: !!file, sizeMb: file ? file.sizeMb : 0 },
     diskFreeMb: Math.max(0, Math.round(Number(kv.disk_free_mb) || 0)),
+    swappiness: kv.swappiness === undefined || kv.swappiness === '' ? null : Number(kv.swappiness),
     recommendedMb: recommendedSwapMb(memTotalMb),
     atRisk: memTotalMb > 0 && memTotalMb < 2048 && swapTotalMb < 512, // small server without a safety net
   };
@@ -40,6 +41,7 @@ function recommendedSwapMb(memMb) {
 
 const STATUS_SCRIPT = `grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo | tr -d ' kB' | awk -F: '{print tolower($1)"="$2}'
 [ -e ${SWAP_FILE} ] && echo swapfile_exists=1 || echo swapfile_exists=0
+echo "swappiness=$(cat /proc/sys/vm/swappiness 2>/dev/null)"
 echo "disk_free_mb=$(df -Pm / | awk 'NR==2{print $4}')"
 swapon --show --noheadings --bytes 2>/dev/null || true
 `;
@@ -92,10 +94,53 @@ echo "Done."
 `;
 }
 
+/** Replace /swapfile with one of another size. Everything that could stop it half way is checked before swap is turned off. */
+function resizeScript(host, sizeMb) {
+  const mb = checkSize(sizeMb);
+  return `set -euo pipefail
+USE_SUDO=${host.useSudo ? 1 : 0}
+${PRIV}
+F=${SWAP_FILE}
+[ -e "$F" ] || { echo "!! No $F to resize."; exit 1; }
+OLD=$(( $(stat -c %s "$F") / 1048576 ))
+FREE=$(df -Pm / | awk 'NR==2{print $4}')
+if [ $(( FREE + OLD )) -lt $(( ${mb} + ${KEEP_FREE_MB} )) ]; then echo "!! Not enough disk space for ${mb} MB of swap. Nothing was changed."; exit 1; fi
+USED=$(swapon --show=NAME,USED --noheadings --bytes 2>/dev/null | awk -v f="$F" '$1==f{print int($2/1048576)}')
+AVAIL=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+if [ "\${USED:-0}" -ge "$AVAIL" ]; then echo "!! \${USED} MB is in swap but only $AVAIL MB of memory is free, so swap cannot be turned off now. Stop something first. Nothing was changed."; exit 1; fi
+SWAPPINESS=$(cat /proc/sys/vm/swappiness 2>/dev/null || echo 10)
+step "Turning the old swap file off"
+if [ -n "\${USED}" ]; then priv swapoff "$F"; fi
+priv rm -f "$F"
+step "Creating a ${mb} MB swap file"
+priv dd if=/dev/zero of="$F" bs=1M count=${mb} status=none || { priv rm -f "$F"; echo "!! Could not write it. The server now has no swap file: add it again."; exit 1; }
+priv chmod 600 "$F"
+priv mkswap "$F"
+priv swapon "$F"
+grep -qs "^$F " /etc/fstab || echo "$F none swap sw 0 0" | priv tee -a /etc/fstab >/dev/null
+echo "vm.swappiness=$SWAPPINESS" | priv tee /etc/sysctl.d/99-panel-swap.conf >/dev/null
+echo; priv swapon --show
+echo "Done."
+`;
+}
+
+/** How eagerly the kernel moves memory to swap (0-100), now and after a reboot. */
+function swappinessScript({ useSudo }, value) {
+  const v = Number(value);
+  if (value === '' || value === null || !Number.isInteger(v) || v < 0 || v > 100) throw httpError(400, 'Swappiness is a whole number from 0 to 100');
+  return `set -euo pipefail
+USE_SUDO=${useSudo ? 1 : 0}
+${PRIV}
+echo "vm.swappiness=${v}" | priv tee /etc/sysctl.d/99-panel-swap.conf >/dev/null
+priv sysctl -w vm.swappiness=${v}
+echo "Done."
+`;
+}
+
 async function status(host) {
   const r = await host.run('bash', ['-s'], { stdin: STATUS_SCRIPT, timeout: 20000 });
   if (!/memtotal=/.test(r.stdout)) throw httpError(400, 'Could not read the memory information of this server');
   return parseStatus(r.stdout);
 }
 
-module.exports = { status, parseStatus, recommendedSwapMb, createScript, removeScript, checkSize, SWAP_FILE };
+module.exports = { status, parseStatus, recommendedSwapMb, createScript, removeScript, resizeScript, swappinessScript, checkSize, SWAP_FILE };

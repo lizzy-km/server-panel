@@ -23,6 +23,7 @@ const { BackupManager } = require('./lib/backups');
 const { ComposeManager } = require('./lib/compose');
 const { RegistryManager } = require('./lib/registry');
 const swap = require('./lib/swap');
+const storage = require('./lib/storage');
 const pins = require('../public/pins.js'); // the same module the Files page uses, so what is stored is checked by the rules the page follows
 const { SecurityManager } = require('./lib/security');
 const { SshConfigManager } = require('./lib/sshconfig');
@@ -567,6 +568,26 @@ function createApp(overrides = {}) {
     return swapJob(ctx, swap.createScript({ useSudo: ctx.srv.host.useSudo }, mb), `swap_create ${mb}MB`);
   });
   scoped('POST', '/api/swap/remove', 'admin', async (ctx) => swapJob(ctx, swap.removeScript({ useSudo: ctx.srv.host.useSudo }), 'swap_remove'));
+
+  scoped('POST', '/api/swap/resize', 'admin', async (ctx) => {
+    const mb = swap.checkSize((await readJson(ctx.req)).sizeMb);
+    return swapJob(ctx, swap.resizeScript(ctx.srv.host, mb), `swap_resize ${mb}MB`);
+  });
+  scoped('POST', '/api/swap/swappiness', 'admin', async (ctx) => {
+    const { value } = await readJson(ctx.req);
+    return swapJob(ctx, swap.swappinessScript(ctx.srv.host, value), `swappiness ${value}`);
+  });
+
+  // --- disks ---
+  scoped('GET', '/api/storage', 'user', async (ctx) => storage.overview(ctx.srv.host));
+  scoped('GET', '/api/storage/usage', 'admin', async (ctx) => storage.usage(ctx.srv.host, q(ctx, 'path', '/')));
+  scoped('GET', '/api/storage/cleanup', 'admin', async (ctx) => ({ sizes: await storage.cleanupSizes(ctx.srv.host) }));
+  scoped('POST', '/api/storage/cleanup', 'admin', async (ctx) => {
+    const target = String((await readJson(ctx.req)).target || '');
+    return swapJob(ctx, storage.cleanupScript(ctx.srv.host, target), `disk_cleanup ${target}`);
+  });
+  scoped('POST', '/api/storage/grow', 'admin', async (ctx) => swapJob(ctx, storage.growScript(ctx.srv.host), 'disk_grow'));
+  scoped('POST', '/api/memory/drop-cache', 'admin', async (ctx) => swapJob(ctx, storage.dropCacheScript(ctx.srv.host), 'memory_drop_cache'));
 
   // --- docker compose projects ---
   scoped('GET', '/api/compose', 'user', async (ctx) => compose.list(ctx.srv.host));
