@@ -25,6 +25,7 @@ const { RegistryManager } = require('./lib/registry');
 const swap = require('./lib/swap');
 const storage = require('./lib/storage');
 const claudeWorker = require('./lib/claudeworker');
+const claudeApi = require('./lib/claudeapi');
 const pins = require('../public/pins.js'); // the same module the Files page uses, so what is stored is checked by the rules the page follows
 const { SecurityManager } = require('./lib/security');
 const { SshConfigManager } = require('./lib/sshconfig');
@@ -755,6 +756,23 @@ function createApp(overrides = {}) {
     claudeAllowed();
     await claudeWorker.addJob(ctx.srv.host, databases, (await readJson(ctx.req)).prompt);
     note(ctx, 'claude_worker_job');
+    return { ok: true };
+  });
+  // HTTP API for other apps, in front of the worker's queue
+  scoped('GET', '/api/claude/apps', 'admin', async (ctx) => { claudeAllowed(); return claudeApi.status(ctx.srv.host); });
+  scoped('POST', '/api/claude/apps/install', 'admin', async (ctx) => { claudeAllowed(); const b = await readJson(ctx.req); return workerJob(ctx, claudeApi.installScript(ctx.srv.host, b), 'claude_api_install'); });
+  scoped('POST', '/api/claude/apps/remove', 'admin', async (ctx) => { claudeAllowed(); return workerJob(ctx, claudeApi.removeScript(ctx.srv.host), 'claude_api_remove'); });
+  scoped('POST', '/api/claude/apps/add', 'admin', async (ctx) => {
+    claudeAllowed();
+    const r = await claudeApi.addApp(ctx.srv.host, await readJson(ctx.req));
+    note(ctx, 'claude_api_token', `${r.name} (${r.limit}/day)`);
+    return r;
+  });
+  scoped('POST', '/api/claude/apps/revoke', 'admin', async (ctx) => {
+    claudeAllowed();
+    const name = String((await readJson(ctx.req)).name || '');
+    await claudeApi.revokeApp(ctx.srv.host, name);
+    note(ctx, 'claude_api_revoke', name);
     return { ok: true };
   });
   scoped('POST', '/api/claude/signout', 'admin', async (ctx) => {

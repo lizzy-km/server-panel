@@ -147,6 +147,20 @@ client, not a database server.
 
 Anyone who can insert into the table spends your API credit: never insert unchecked, unlimited user input, and set a spend limit.
 
+## Sending prompts from other apps (HTTP API)
+
+**Claude → API for other apps** installs a small Python service in front of the worker's queue (the worker's database must be on that
+server). It listens on `127.0.0.1`; to reach it from elsewhere, add a site on **Domains** that forwards to it and issue a certificate.
+Create one token per app, with a daily limit. Tokens are shown once, only their hash is stored, and each app sees only its own prompts.
+
+```
+POST /prompts        {"prompt": "..."}   -> 202 {"id": 1, "status": "pending"}
+GET  /prompts/1                          -> {"id": 1, "status": "done", "result": "...", "error": null}
+Authorization: Bearer <token>
+```
+
+Use an API key for the worker before anyone but you connects.
+
 ## Deploying apps (any framework)
 
 **New app → paste the Git repository → Detect framework** (or pick one from the list). The panel fills in the build, start, serving and health settings.
