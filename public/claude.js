@@ -15,9 +15,25 @@ function pageClaude() {
 
   const title = h('input', { maxLength: 80, placeholder: 'For example: Summer sale description (optional)' });
   const prompt = h('textarea', { rows: 6, placeholder: 'Describe the content you want.' });
+  const dbPick = h('select', { onchange: () => { try { localStorage.setItem(`panel-claude-db-${sv.id}`, dbPick.value); } catch { /* ignore */ } loadContent(); } }, h('option', { value: '' }, 'Do not save to a database'));
+  const dbNote = h('div', { class: 'muted', style: { fontSize: '12px' } }, 'Looking for databases on this server…');
+  const chosenDb = () => { const i = dbPick.value.indexOf(':'); return i < 0 ? null : { engine: dbPick.value.slice(0, i), database: dbPick.value.slice(i + 1) }; };
+  async function loadDatabases() {
+    try {
+      const { engines } = await api('/api/db/status');
+      for (const e of engines.filter((x) => x.running)) {
+        const o = await api(`/api/db/overview?engine=${e.engine}`);
+        dbPick.append(...o.databases.filter((d) => !d.system).map((d) => h('option', { value: `${e.engine}:${d.name}` }, `${d.name} (${e.label})`)));
+      }
+      let saved = ''; try { saved = localStorage.getItem(`panel-claude-db-${sv.id}`) || ''; } catch { /* ignore */ }
+      if ([...dbPick.options].some((o) => o.value === saved)) dbPick.value = saved;
+      dbNote.textContent = dbPick.options.length > 1 ? 'Each result is added as a row in the claude_content table (created if it is missing).' : 'No database of your own on this server yet. Create one on the Databases page.';
+    } catch (e) { dbNote.textContent = `Could not list databases: ${e.message}`; }
+    loadContent();
+  }
   const genBtn = h('button', { class: 'primary', disabled: true, cmd: 'claude -p --tools ""   # with your prompt; saved to ~/claude-content/', onclick: async () => {
     try {
-      await api('/api/claude/generate', { method: 'POST', body: { title: title.value, prompt: prompt.value } });
+      await api('/api/claude/generate', { method: 'POST', body: { title: title.value, prompt: prompt.value, db: chosenDb() } });
       loadContent();
     } catch (e) { fail(e); }
   } }, 'Generate and save');
@@ -64,12 +80,16 @@ function pageClaude() {
       title: item.title,
       badge: h('span', { class: 'badge ' + (item.status === 'success' ? 'ok' : item.status === 'failed' ? 'bad' : 'warn') }, item.status === 'success' ? 'saved' : item.status === 'failed' ? 'failed' : 'writing…'),
       sub: item.status === 'success' ? item.path : item.status === 'failed' ? item.content.slice(0, 160) : '',
-      meta: [['By', item.user], ['When', new Date(item.createdAt).toLocaleString()]],
+      meta: [['By', item.user], ['When', new Date(item.createdAt).toLocaleString()], item.db && item.status === 'success' ? ['Database', item.dbSaved ? `saved in ${item.db.database}.claude_content` : `not saved: ${item.dbError}`] : null],
       actions: item.status === 'running' ? [] : [
         h('button', { class: 'sm', onclick: () => view(item) }, 'View'),
         h('button', { class: 'sm', onclick: () => { title.value = item.title; prompt.value = item.prompt; prompt.focus(); } }, 'Use prompt'),
+        item.status === 'success' && !item.dbSaved && chosenDb() ? h('button', { class: 'sm', onclick: async () => {
+          try { await api('/api/claude/save-db', { method: 'POST', body: { id: item.id, db: chosenDb() } }); toast('Saved to the database'); } catch (e) { fail(e); }
+          loadContent();
+        } }, 'Save to database') : null,
         h('button', { class: 'sm danger', onclick: async () => {
-          if (!(await confirmDialog('Delete this content?', 'Removes it from the panel and deletes its file on the server.', 'Delete'))) return;
+          if (!(await confirmDialog('Delete this content?', `Removes it from the panel and deletes its file on the server.${item.dbSaved ? ' The database row is kept.' : ''}`, 'Delete'))) return;
           try { await api('/api/claude/delete', { method: 'POST', body: { id: item.id } }); loadContent(); } catch (e) { fail(e); }
         } }, 'Delete'),
       ],
@@ -77,11 +97,12 @@ function pageClaude() {
     if (r.items.some((x) => x.status === 'running')) timer = setTimeout(loadContent, 2000);
   }
 
-  loadSetup(); loadContent();
+  loadSetup(); loadContent(); loadDatabases();
   return h('div', {}, pageHeader('Claude', `Write content with Claude on ${sv.name || 'this server'}`), setup,
     h('div', { class: 'card', style: { marginBottom: '14px' } }, h('h2', {}, 'New content'),
       h('div', { class: 'field' }, h('label', {}, 'Name'), title),
       h('div', { class: 'field' }, h('label', {}, 'Prompt'), prompt),
+      h('div', { class: 'field' }, h('label', {}, 'Also save to database'), dbPick, dbNote),
       h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Claude only writes text here: it cannot read, change or run anything on the server. Each result is saved in ~/claude-content/ and in the panel.'),
       genBtn),
     h('h2', {}, 'Saved content'), history);

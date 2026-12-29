@@ -90,7 +90,7 @@ function createApp(overrides = {}) {
     t.dnsm = new DnsManager({ store, vault, domains: t.domains, config });
     t.laravel = new LaravelManager({ store, servers: t.servers, config, runner: t.deploy.runner });
     t.databases = new DatabaseManager({ servers: t.servers, config });
-    t.claude = new ClaudeManager({ store, servers: t.servers, runner: t.deploy.runner });
+    t.claude = new ClaudeManager({ store, servers: t.servers, runner: t.deploy.runner, databases: t.databases });
     t.compose = new ComposeManager({ config });
     t.registry = new RegistryManager({ store, vault });
     t.sshconfig = new SshConfigManager({ servers: t.servers, config });
@@ -697,7 +697,14 @@ function createApp(overrides = {}) {
   scoped('POST', '/api/claude/generate', 'admin', async (ctx) => {
     claudeAllowed();
     const r = await claude.generate(ctx.srv.id, await readJson(ctx.req), ctx.user.username);
-    note(ctx, 'claude_generate', r.title);
+    note(ctx, 'claude_generate', r.db ? `${r.title} -> ${r.db.engine} ${r.db.database}` : r.title);
+    return r;
+  });
+  scoped('POST', '/api/claude/save-db', 'admin', async (ctx) => {
+    claudeAllowed();
+    const b = await readJson(ctx.req);
+    const r = await claude.saveToDb(ctx.srv.id, String(b.id || ''), b.db);
+    note(ctx, 'claude_save_db', `${r.title} -> ${r.db.engine} ${r.db.database}`);
     return r;
   });
   scoped('POST', '/api/claude/delete', 'admin', async (ctx) => {

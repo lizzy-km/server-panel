@@ -92,3 +92,25 @@ test('viewers are refused and empty prompts are refused', async () => {
   assert.equal((await call(viewer, 'GET', '/api/claude/content?server=local')).status, 403);
   assert.equal((await generate({ prompt: '  ' })).status, 400);
 });
+
+test('database: text is sent as hex, and a failed insert keeps the content and can be retried', async () => {
+  const sent = []; let fail = true;
+  const { DatabaseManager } = require('../server/lib/databases');
+  const real = DatabaseManager.prototype.sql;
+  DatabaseManager.prototype.sql = async (host, engine, sql, opts) => { if (fail) throw new Error('database is down'); sent.push({ engine, sql, db: opts.db }); return []; };
+  try {
+    assert.equal((await generate({ prompt: 'x', db: { engine: 'mysql', database: '--help' } })).status, 400);
+    assert.equal((await generate({ prompt: 'x', db: { engine: 'mysql', database: 'mysql' } })).status, 400);
+    const prompt = "'); DROP TABLE users; --";
+    const r = await generate({ prompt, db: { engine: 'mysql', database: 'shop' } });
+    const item = await waitItem(r.json.id);
+    assert.equal(item.status, 'success'); assert.equal(item.dbSaved, false); assert.match(item.dbError, /database is down/);
+    fail = false;
+    const again = await call(admin, 'POST', '/api/claude/save-db?server=local', { id: item.id, db: { engine: 'postgres', database: 'shop' } });
+    assert.equal(again.status, 200, JSON.stringify(again.json));
+    assert.equal(again.json.dbSaved, true);
+    assert.equal(sent[0].db, 'shop');
+    assert.equal(sent[0].sql.includes('DROP TABLE users'), false);
+    assert.ok(sent[0].sql.includes(Buffer.from(prompt).toString('hex')));
+  } finally { DatabaseManager.prototype.sql = real; }
+});
