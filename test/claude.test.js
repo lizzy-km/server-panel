@@ -47,7 +47,7 @@ before(async () => {
   app.auth.createUser('viewer', 'Another-Strong-Pass-7', 'viewer');
   viewer = (await call('', 'POST', '/api/login', { username: 'viewer', password: 'Another-Strong-Pass-7' })).cookie;
 });
-after(() => { app.server.close(); process.env.PATH = oldPath; process.env.HOME = oldHome; fs.rmSync(dir, { recursive: true, force: true }); });
+after(() => { app.server.close(); process.env.PATH = oldPath; process.env.HOME = oldHome; fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 
 test('status reports the installed version and sign-in', async () => {
   const r = await call(admin, 'GET', '/api/claude/status?server=local');
