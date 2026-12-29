@@ -105,5 +105,6 @@ function pageClaude() {
       h('div', { class: 'field' }, h('label', {}, 'Also save to database'), dbPick, dbNote),
       h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Claude only writes text here: it cannot read, change or run anything on the server. Each result is saved in ~/claude-content/ and in the panel.'),
       genBtn),
+    claudeWorkerCard(sv),
     h('h2', {}, 'Saved content'), history);
 }

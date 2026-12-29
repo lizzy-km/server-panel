@@ -24,6 +24,7 @@ const { ComposeManager } = require('./lib/compose');
 const { RegistryManager } = require('./lib/registry');
 const swap = require('./lib/swap');
 const storage = require('./lib/storage');
+const claudeWorker = require('./lib/claudeworker');
 const pins = require('../public/pins.js'); // the same module the Files page uses, so what is stored is checked by the rules the page follows
 const { SecurityManager } = require('./lib/security');
 const { SshConfigManager } = require('./lib/sshconfig');
@@ -733,6 +734,27 @@ function createApp(overrides = {}) {
     const b = await readJson(ctx.req);
     await claude.remove(ctx.srv.id, String(b.id || ''));
     note(ctx, 'claude_delete');
+    return { ok: true };
+  });
+  // the queue for a backend
+  const workerJob = async (ctx, script, what) => {
+    await ctx.srv.host.connect();
+    const id = require('crypto').randomUUID();
+    deploy.runner.run({ id, host: ctx.srv.host, script, timeout: 5 * 60 * 1000 }).catch(() => {});
+    note(ctx, what, '');
+    return { id };
+  };
+  scoped('GET', '/api/claude/worker', 'admin', async (ctx) => { claudeAllowed(); return claudeWorker.status(ctx.srv.host, databases); });
+  scoped('POST', '/api/claude/worker/install', 'admin', async (ctx) => {
+    claudeAllowed();
+    const b = await readJson(ctx.req);
+    return workerJob(ctx, claudeWorker.installScript(ctx.srv.host, b), 'claude_worker_install');
+  });
+  scoped('POST', '/api/claude/worker/remove', 'admin', async (ctx) => { claudeAllowed(); return workerJob(ctx, claudeWorker.removeScript(ctx.srv.host), 'claude_worker_remove'); });
+  scoped('POST', '/api/claude/worker/job', 'admin', async (ctx) => {
+    claudeAllowed();
+    await claudeWorker.addJob(ctx.srv.host, databases, (await readJson(ctx.req)).prompt);
+    note(ctx, 'claude_worker_job');
     return { ok: true };
   });
   scoped('POST', '/api/claude/signout', 'admin', async (ctx) => {

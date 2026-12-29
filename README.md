@@ -122,6 +122,20 @@ Started from the command line, the panel runs **stateless** (set `PANEL_STATELES
 - While nobody has unlocked the panel, it manages nothing: app webhooks, redeploys and anything else that needs its configuration wait until
   you unlock. Clearing the browser's site data deletes the configuration, and a forgotten passphrase cannot be recovered.
 
+## Sending prompts to Claude from your backend
+
+**Claude → Worker for your backend** installs a service that runs prompts from a queue. It needs Claude Code and MariaDB/MySQL on that
+server, and an **Anthropic API key** (a Pro or Max sign-in is not for automated use). Choose your app's database and press *Install worker*.
+The panel creates `claude_jobs`, a database user limited to that table, and `panel-claude-worker.service`, which runs one job at a time
+with no tools (Claude can only write text). Your backend uses its own database user:
+
+```sql
+INSERT INTO claude_jobs (prompt) VALUES (?);                      -- keep the new id
+SELECT status, result, error FROM claude_jobs WHERE id = ?;       -- repeat until status is 'done' or 'failed'
+```
+
+Anyone who can insert into the table spends your API credit: never insert unchecked, unlimited user input, and set a spend limit.
+
 ## Deploying apps (any framework)
 
 **New app → paste the Git repository → Detect framework** (or pick one from the list). The panel fills in the build, start, serving and health settings.

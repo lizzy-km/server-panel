@@ -209,4 +209,4 @@ class ClaudeManager {
   }
 }
 
-module.exports = { ClaudeManager, insertSql };
+module.exports = { ClaudeManager, insertSql, FLAGS };
