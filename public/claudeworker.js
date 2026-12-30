@@ -79,17 +79,26 @@ function claudeWorkerCard(sv) {
   const target = () => (where.value === 'computer' ? { location: 'computer', ...pc.values() } : { location: 'server', database: database.value });
   const testPrompt = h('input', { placeholder: 'Test prompt, for example: say hello in five words', style: { flex: '1 1 240px' }, 'aria-label': 'Test prompt' });
 
+  const viewJob = (j) => modal(`Job #${j.id}`, h('div', {}, h('p', { style: { whiteSpace: 'pre-wrap' } }, j.prompt), h('pre', { class: 'out', style: { whiteSpace: 'pre-wrap' } }, j.status === 'failed' ? j.error : j.result)),
+    { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] });
+  const short = (t, n) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+
   const showJobs = (s) => {
+    const kept = list.querySelector('.jobs-scroll');
+    const top = kept ? kept.scrollTop : 0; // the list is redrawn while jobs run: stay where the reader is
+    const table = h('div', { class: 'tablewrap jobs-scroll' }, h('table', { class: 'stack' },
+      h('thead', {}, h('tr', {}, ['#', 'Prompt', 'Status', 'Added', ''].map((t) => h('th', {}, t)))),
+      h('tbody', {}, s.jobs.map((j) => h('tr', {},
+        h('td', { class: 'num', 'data-label': '#' }, String(j.id)),
+        h('td', { class: 'wrap st-title' }, short(j.prompt, 100), j.status === 'failed' ? h('div', { class: 'job-error' }, short(j.error, 120)) : null),
+        h('td', { 'data-label': 'Status' }, h('span', { class: 'badge ' + (j.status === 'done' ? 'ok' : j.status === 'failed' ? 'bad' : 'warn') }, j.status)),
+        h('td', { 'data-label': 'Added' }, j.createdAt),
+        h('td', { class: 'num cell-actions' }, j.result || j.error ? h('button', { class: 'sm', onclick: () => viewJob(j) }, 'View') : null))))));
     list.replaceChildren(...[
       s.error ? h('div', { class: 'notice' }, s.error) : null,
-      ...s.jobs.map((j) => itemCard({
-        title: `#${j.id} · ${j.prompt.length > 100 ? `${j.prompt.slice(0, 98)}…` : j.prompt}`,
-        badge: h('span', { class: 'badge ' + (j.status === 'done' ? 'ok' : j.status === 'failed' ? 'bad' : 'warn') }, j.status),
-        sub: j.status === 'failed' ? j.error.slice(0, 200) : '',
-        meta: [['Added', j.createdAt]],
-        actions: j.result ? [h('button', { class: 'sm', onclick: () => modal(`Job #${j.id}`, h('pre', { class: 'out', style: { whiteSpace: 'pre-wrap' } }, j.result), { wide: true, actions: [{ label: 'Close', onclick: (c) => c() }] }) }, 'View result')] : [],
-      })),
+      s.jobs.length ? table : null,
     ].filter(Boolean));
+    table.scrollTop = top;
   };
 
   async function refreshJobs() {

@@ -76,6 +76,8 @@ code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, m
 
 /* tables */
 .tablewrap { overflow-x: auto; }
+.jobs-scroll { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; margin-top: 10px; }
+.job-error { color: var(--bad); font-size: 12px; margin-top: 2px; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { color: var(--muted); font-weight: 600; font-size: 12px; cursor: default; user-select: none; position: sticky; top: 0; background: var(--panel); }
