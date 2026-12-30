@@ -56,6 +56,8 @@ function claudeSkillsCard() {
       h('p', { class: 'muted' }, 'Claude rewrites an app’s notes by itself after its requests, with no approval, and uses them for that app only. It costs a second Claude call per request, and a bad request can distort that app’s answers until you edit or delete the notes.'),
       apps.length ? h('div', { class: 'row', style: { gap: '8px', marginBottom: '10px' } }, learner, h('button', { onclick: async () => { try { await post('/api/claude/skills/learn', { app: learner.value }); load(); } catch (e) { fail(e); } } }, 'Turn learning on'))
         : h('p', { class: 'muted' }, 'Create an app token above first.'),
+      h('h3', { style: { margin: '16px 0 8px' } }, 'Saved skills and notes'),
+      s.skills.length ? null : h('p', { class: 'muted' }, 'None yet.'),
       ...s.skills.map((k) => itemCard({
         title: k.name, sub: k.auto ? `Learned by Claude for ${k.apps[0]} · ${k.instructions ? `changed ${k.updatedAt}` : 'nothing learned yet'}` : `Approved · ${k.apps.includes('*') ? 'all apps' : k.apps.join(', ') || 'no app (database jobs only)'}`,
         actions: [
@@ -67,7 +69,7 @@ function claudeSkillsCard() {
           } }, k.auto ? 'Turn off' : 'Delete'),
         ].filter(Boolean),
       })),
-    ]);
+    ].filter(Boolean));
   }
 
   box.append(h('h2', {}, 'Skills'), h('p', { class: 'muted' }, 'Instructions Claude reads along with a request. Apps send "skill": "name". Needs the worker with its database on this server.'), body);
