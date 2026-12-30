@@ -23,7 +23,6 @@ function claudeSkillsCard() {
 
   const drawApps = (apps) => {
     who.replaceChildren(...['*', ...apps].map((a) => h('label', { class: 'row', style: { gap: '5px' } }, h('input', { type: 'checkbox', value: a, checked: chosen.includes(a) }), a === '*' ? 'All apps' : a)));
-    learner.replaceChildren(...apps.map((a) => h('option', { value: a }, a)));
   };
   const checked = () => [...who.querySelectorAll('input:checked')].map((i) => i.value);
   const post = (url, payload) => api(url, { method: 'POST', body: payload });
@@ -62,12 +61,31 @@ function claudeSkillsCard() {
     try { await post('/api/claude/worker/job', { prompt, skill: s.name }); toast('Added. See the job list under the worker.'); } catch (e) { fail(e); }
   }
 
+  const skillCard = (k) => itemCard({
+    title: k.name,
+    sub: k.auto ? `Learning is on for ${k.apps[0]} · ${k.instructions ? `notes changed ${k.updatedAt}` : 'nothing learned yet: notes appear after a request states a lasting preference'}` : `Approved · ${k.apps.includes('*') ? 'all apps' : k.apps.join(', ') || 'no app (database jobs only)'}`,
+    actions: [
+      h('button', { class: 'sm', onclick: () => edit(k) }, k.auto ? 'Read / edit' : 'Edit'),
+      k.auto ? null : h('button', { class: 'sm', onclick: () => test(k) }, 'Test'),
+      h('button', { class: 'sm danger', onclick: async () => {
+        if (!(await confirmDialog(k.auto ? `Turn learning off for ${k.apps[0]}?` : `Delete ${k.name}?`, k.auto ? 'Its learned notes are deleted.' : 'Requests that name it will fail.', 'Delete'))) return;
+        try { await post('/api/claude/skills/delete', { name: k.name }); load(); } catch (e) { fail(e); }
+      } }, k.auto ? 'Turn off' : 'Delete'),
+    ].filter(Boolean),
+  });
+
   async function load() {
-    body.replaceChildren(h('div', { class: 'muted' }, 'Checking…'));
+    // keep what is on screen while reloading: emptying the card would make the page jump away from where the person clicked
+    if (!body.querySelector('input')) body.replaceChildren(h('div', { class: 'muted' }, 'Checking…'));
     let s; let apps = [];
     try { s = await api('/api/claude/skills'); } catch (e) { body.replaceChildren(h('div', { class: 'notice' }, e.message), h('button', { class: 'sm', onclick: load }, 'Check again')); return; }
     try { apps = (await api('/api/claude/apps')).apps.map((a) => a.name); } catch { /* no API yet: skills still work from the database */ }
+    const notes = s.skills.filter((k) => k.auto);
+    const approved = s.skills.filter((k) => !k.auto);
+    const off = apps.filter((a) => !notes.some((k) => k.apps[0] === a));
+    chosen = checked().length ? checked() : chosen; // a reload keeps the boxes already ticked
     drawApps(apps);
+    learner.replaceChildren(...off.map((a) => h('option', { value: a }, a)));
     body.replaceChildren(...[
       h('div', { style: { marginBottom: '10px' } }, file, h('button', { type: 'button', onclick: () => file.click() }, 'Upload skill file'),
         h('span', { class: 'muted', style: { marginLeft: '8px', fontSize: '12px' } }, 'SKILL.md or a text file. It fills in the form below; nothing is saved until you approve.')),
@@ -79,21 +97,16 @@ function claudeSkillsCard() {
       approve,
       h('h3', { style: { marginTop: '16px' } }, 'Self-learning'),
       h('p', { class: 'muted' }, 'Claude rewrites an app’s notes by itself after its requests, with no approval, and uses them for that app only. It costs a second Claude call per request, and a bad request can distort that app’s answers until you edit or delete the notes.'),
-      apps.length ? h('div', { class: 'row', style: { gap: '8px', marginBottom: '10px' } }, learner, h('button', { onclick: async () => { try { await post('/api/claude/skills/learn', { app: learner.value }); load(); } catch (e) { fail(e); } } }, 'Turn learning on'))
-        : h('p', { class: 'muted' }, 'Create an app token above first.'),
-      h('h3', { style: { margin: '16px 0 8px' } }, 'Saved skills and notes'),
-      s.skills.length ? null : h('p', { class: 'muted' }, 'None yet.'),
-      ...s.skills.map((k) => itemCard({
-        title: k.name, sub: k.auto ? `Learned by Claude for ${k.apps[0]} · ${k.instructions ? `changed ${k.updatedAt}` : 'nothing learned yet'}` : `Approved · ${k.apps.includes('*') ? 'all apps' : k.apps.join(', ') || 'no app (database jobs only)'}`,
-        actions: [
-          h('button', { class: 'sm', onclick: () => edit(k) }, k.auto ? 'Read / edit' : 'Edit'),
-          k.auto ? null : h('button', { class: 'sm', onclick: () => test(k) }, 'Test'),
-          h('button', { class: 'sm danger', onclick: async () => {
-            if (!(await confirmDialog(k.auto ? `Turn learning off for ${k.apps[0]}?` : `Delete ${k.name}?`, k.auto ? 'Its learned notes are deleted.' : 'Requests that name it will fail.', 'Delete'))) return;
-            try { await post('/api/claude/skills/delete', { name: k.name }); load(); } catch (e) { fail(e); }
-          } }, k.auto ? 'Turn off' : 'Delete'),
-        ].filter(Boolean),
-      })),
+      !apps.length ? h('p', { class: 'muted' }, 'Create an app token above first.')
+        : !off.length ? h('p', { class: 'muted' }, 'Learning is on for every app.')
+          : h('div', { class: 'row', style: { gap: '8px', marginBottom: '10px' } }, learner, h('button', { onclick: async () => {
+            const app = learner.value;
+            try { await post('/api/claude/skills/learn', { app }); toast(`Learning is on for ${app}`); await load(); } catch (e) { fail(e); }
+          } }, 'Turn learning on')),
+      ...notes.map(skillCard),
+      h('h3', { style: { margin: '16px 0 8px' } }, 'Saved skills'),
+      approved.length ? null : h('p', { class: 'muted' }, 'None yet.'),
+      ...approved.map(skillCard),
     ].filter(Boolean));
   }
 
