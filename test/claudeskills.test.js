@@ -17,3 +17,10 @@ test('skills: an uploaded file gives a safe name and the instructions without th
   assert.deepEqual(parseSkillFile('auto-house style.txt', 'Use British English.\n---\nmore'), { name: 'house-style', instructions: 'Use British English.\n---\nmore' });
   assert.equal(parseSkillFile('SKILL.md', 'x').name, '');
 });
+
+test('skills: a missing table says to update the worker, although mysql prints the statement before the error', async () => {
+  const { DatabaseManager } = require('../server/lib/databases');
+  const stderr = "--------------\nSELECT 1\n--------------\n\nERROR 1146 (42S02) at line 1: Table 'shop.claude_skills' doesn't exist\n";
+  const host = { runPriv: async () => ({ ok: false, stderr, stdout: '' }) };
+  await assert.rejects(new DatabaseManager({}).sql(host, 'mysql', 'SELECT 1'), /^Error: Table 'shop\.claude_skills' doesn't exist$|doesn't exist/);
+});

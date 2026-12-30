@@ -70,7 +70,9 @@ class DatabaseManager {
       if (r.missing || /command not found/.test(msg)) throw httpError(400, `${ENGINES[engine].label} is not installed on this server (Databases → Install).`);
       if (/sudo: /.test(msg)) throw httpError(400, 'Managing PostgreSQL needs passwordless sudo for the SSH user.');
       if (/Can't connect|Connection refused|could not connect|No such file or directory/i.test(msg)) throw httpError(400, `${ENGINES[engine].label} is installed but not running.`);
-      throw httpError(400, msg.replace(/^ERROR[^:]*:\s*/, '').split('\n')[0] || 'The database server rejected the request');
+      // the mysql client may echo the statement between dashed lines before the error: show the error line itself
+      const line = msg.split('\n').find((l) => l.startsWith('ERROR')) || msg.split('\n')[0];
+      throw httpError(400, line.replace(/^ERROR[^:]*:\s*/, '') || 'The database server rejected the request');
     }
     return r.stdout.split('\n').filter((l) => l !== '').map((l) => l.split('\t'));
   }
