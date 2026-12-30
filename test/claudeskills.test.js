@@ -22,5 +22,5 @@ test('skills: a missing table says to update the worker, although mysql prints t
   const { DatabaseManager } = require('../server/lib/databases');
   const stderr = "--------------\nSELECT 1\n--------------\n\nERROR 1146 (42S02) at line 1: Table 'shop.claude_skills' doesn't exist\n";
   const host = { runPriv: async () => ({ ok: false, stderr, stdout: '' }) };
-  await assert.rejects(new DatabaseManager({}).sql(host, 'mysql', 'SELECT 1'), /^Error: Table 'shop\.claude_skills' doesn't exist$|doesn't exist/);
+  await assert.rejects(new DatabaseManager({}).sql(host, 'mysql', 'SELECT 1'), /claude_skills' doesn't exist/);
 });
