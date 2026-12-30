@@ -31,6 +31,7 @@ function pageClaude() {
     } catch (e) { dbNote.textContent = `Could not list databases: ${e.message}`; }
     loadContent();
   }
+  const notReady = h('div', { class: 'notice hidden', style: { marginBottom: '10px' } }, 'Claude is not installed or signed in on this server yet: see the Setup tab.');
   const genBtn = h('button', { class: 'primary', disabled: true, cmd: 'claude -p --tools ""   # with your prompt; saved to ~/claude-content/', onclick: async () => {
     try {
       await api('/api/claude/generate', { method: 'POST', body: { title: title.value, prompt: prompt.value, db: chosenDb() } });
@@ -49,6 +50,7 @@ function pageClaude() {
     let st;
     try { st = await api('/api/claude/status'); } catch (e) { setup.replaceChildren(h('h2', {}, 'Setup'), h('div', { class: 'notice' }, e.message)); return; }
     genBtn.disabled = !(st.installed && st.signedIn);
+    notReady.classList.toggle('hidden', st.installed && st.signedIn);
     const command = claudeSignInCommand(sv);
     setup.replaceChildren(...[
       h('h2', {}, 'Setup', h('button', { class: 'sm', cmd: 'claude --version; claude auth status', onclick: loadSetup }, 'Check again')),
@@ -98,15 +100,29 @@ function pageClaude() {
   }
 
   loadSetup(); loadContent(); loadDatabases();
-  return h('div', {}, pageHeader('Claude', `Write content with Claude on ${sv.name || 'this server'}`), setup,
+  const skills = claudeSkillsCard();
+  const write = h('div', {},
     h('div', { class: 'card', style: { marginBottom: '14px' } }, h('h2', {}, 'New content'),
+      notReady,
       h('div', { class: 'field' }, h('label', {}, 'Name'), title),
       h('div', { class: 'field' }, h('label', {}, 'Prompt'), prompt),
       h('div', { class: 'field' }, h('label', {}, 'Also save to database'), dbPick, dbNote),
       h('p', { class: 'muted', style: { fontSize: '12.5px' } }, 'Claude only writes text here: it cannot read, change or run anything on the server. Each result is saved in ~/claude-content/ and in the panel.'),
       genBtn),
-    claudeWorkerCard(sv),
-    claudeApiCard(),
-    claudeSkillsCard(),
     h('h2', {}, 'Saved content'), history);
+  const TABS = [['setup', 'Setup', setup], ['write', 'Write', write], ['worker', 'Worker', claudeWorkerCard(sv)], ['api', 'Apps & API', claudeApiCard()], ['skills', 'Skills', skills]];
+  let tab = 'setup';
+  try { const t = localStorage.getItem('panel-claude-tab'); if (TABS.some(([id]) => id === t)) tab = t; } catch { /* ignore */ }
+  const tabBtns = {};
+  const bar = h('div', { class: 'tabs', role: 'tablist' }, TABS.map(([id, label]) => (tabBtns[id] = h('button', { role: 'tab', onclick: () => {
+    tab = id; try { localStorage.setItem('panel-claude-tab', id); } catch { /* ignore */ }
+    applyTab();
+    if (id === 'skills') skills.refresh(); // apps may have been added on their tab since it loaded
+  } }, label))));
+  // every tab stays in the page, so what was typed in one is still there after visiting another
+  function applyTab() {
+    for (const [id, , box] of TABS) { box.classList.toggle('hidden', id !== tab); tabBtns[id].classList.toggle('active', id === tab); tabBtns[id].setAttribute('aria-selected', String(id === tab)); }
+  }
+  applyTab();
+  return h('div', {}, pageHeader('Claude', `Write content with Claude on ${sv.name || 'this server'}`), bar, TABS.map(([, , box]) => box));
 }

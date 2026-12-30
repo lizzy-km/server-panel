@@ -58,7 +58,7 @@ function claudeSkillsCard() {
   async function test(s) {
     const prompt = await promptDialog(`Test ${s.name}`, 'A request to try the skill with');
     if (!prompt) return;
-    try { await post('/api/claude/worker/job', { prompt, skill: s.name }); toast('Added. See the job list under the worker.'); } catch (e) { fail(e); }
+    try { await post('/api/claude/worker/job', { prompt, skill: s.name }); toast('Added. See the job list on the Worker tab.'); } catch (e) { fail(e); }
   }
 
   const skillCard = (k) => itemCard({
@@ -97,7 +97,7 @@ function claudeSkillsCard() {
       approve,
       h('h3', { style: { marginTop: '16px' } }, 'Self-learning'),
       h('p', { class: 'muted' }, 'Claude rewrites an app’s notes by itself after its requests, with no approval, and uses them for that app only. It costs a second Claude call per request, and a bad request can distort that app’s answers until you edit or delete the notes.'),
-      !apps.length ? h('p', { class: 'muted' }, 'Create an app token above first.')
+      !apps.length ? h('p', { class: 'muted' }, 'Create an app token on the Apps & API tab first.')
         : !off.length ? h('p', { class: 'muted' }, 'Learning is on for every app.')
           : h('div', { class: 'row', style: { gap: '8px', marginBottom: '10px' } }, learner, h('button', { onclick: async () => {
             const app = learner.value;
@@ -111,6 +111,7 @@ function claudeSkillsCard() {
   }
 
   box.append(h('h2', {}, 'Skills'), h('p', { class: 'muted' }, 'Instructions Claude reads along with a request. Apps send "skill": "name". Needs the worker with its database on this server.'), body);
+  box.refresh = load;
   load();
   return box;
 }

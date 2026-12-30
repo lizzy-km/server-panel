@@ -70,7 +70,7 @@ function claudeWorkerCard(sv) {
   const showWhere = () => { const own = where.value === 'computer'; pc.node.classList.toggle('hidden', !own); serverField.classList.toggle('hidden', own); };
   const signIn = h('select', { onchange: () => showSignIn() }, h('option', { value: 'key' }, 'Anthropic API key: for production'), h('option', { value: 'plan' }, 'Pro or Max sign-in on this server: for your own testing'));
   const keyField = h('div', { class: 'field' });
-  const planNote = h('div', { class: 'alert warn', style: { marginBottom: '10px' } }, 'For testing with prompts you send yourself. Switch to an API key before production: answering your app’s users from a Pro or Max plan breaks Anthropic’s terms and can get the account restricted. Jobs count against your plan’s usage limits, and fail when the limit is reached or the sign-in expires. Sign in first (Setup, above).');
+  const planNote = h('div', { class: 'alert warn', style: { marginBottom: '10px' } }, 'For testing with prompts you send yourself. Switch to an API key before production: answering your app’s users from a Pro or Max plan breaks Anthropic’s terms and can get the account restricted. Jobs count against your plan’s usage limits, and fail when the limit is reached or the sign-in expires. Sign in first (Setup tab).');
   const showSignIn = () => { keyField.classList.toggle('hidden', signIn.value !== 'key'); planNote.classList.toggle('hidden', signIn.value !== 'plan'); };
   const apiKey = h('input', { type: 'password', autocomplete: 'off', placeholder: 'sk-ant-api…' });
   const job = async (title, url, payload) => {

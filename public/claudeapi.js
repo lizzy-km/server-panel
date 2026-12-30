@@ -47,7 +47,7 @@ function claudeApiCard() {
     ].filter(Boolean));
   }
 
-  box.append(h('h2', {}, 'API for other apps'), h('p', { class: 'muted' }, 'Other apps send prompts over HTTP with their own token. Needs the worker above, with its database on this server. Use an API key for the worker before anyone but you connects.'), body);
+  box.append(h('h2', {}, 'API for other apps'), h('p', { class: 'muted' }, 'Other apps send prompts over HTTP with their own token. Needs the worker (Worker tab), with its database on this server. Use an API key for the worker before anyone but you connects.'), body);
   load();
   return box;
 }
