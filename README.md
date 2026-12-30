@@ -162,7 +162,8 @@ Authorization: Bearer <token>
 Use an API key for the worker before anyone but you connects.
 
 **Skills** (same page, worker database on the server). A skill is written instructions Claude reads with a request.
-- *Approved skills:* describe what you want, let Claude draft it, edit it, choose which apps may use it and click **Approve and save**.
+- *Approved skills:* write it yourself, upload a `SKILL.md` or text file (instructions only, no scripts), or describe what you want and let
+  Claude draft it. Then choose which apps may use it and click **Approve and save**.
   Apps add `"skill": "name"` to their request. A backend that inserts into `claude_jobs` itself sets the `skill` column.
 - *Self-learning (per app):* after each answer Claude decides whether the request showed a lasting preference and rewrites that app's notes,
   with no approval. The notes apply only to that app; you can read, edit or delete them. It costs a second Claude call per request, and

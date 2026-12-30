@@ -1,6 +1,16 @@
 'use strict';
 // Skills card on the Claude page: see server/lib/claudeskills.js.
 
+/** Name and instructions from an uploaded SKILL.md or text file. The header between the "---" lines is not part of the instructions. */
+function parseSkillFile(fileName, content) {
+  const text = String(content).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const head = /^---\n([\s\S]*?)\n---[ \t]*(\n|$)/.exec(text);
+  const named = head && /^name:[ \t]*["']?([^"'\n]+)/m.exec(head[1]);
+  const fallback = /^skill\.md$/i.test(fileName) ? '' : fileName.replace(/\.[^.]*$/, '');
+  const name = (named ? named[1] : fallback).trim().replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^(-|auto-)+/, '').slice(0, 40).replace(/-+$/, '');
+  return { name, instructions: (head ? text.slice(head[0].length) : text).trim() };
+}
+
 function claudeSkillsCard() {
   const box = h('div', { class: 'card', style: { marginBottom: '14px' } });
   const body = h('div', {});
@@ -27,6 +37,21 @@ function claudeSkillsCard() {
     try { await post('/api/claude/skills/save', { name: name.value, instructions: instructions.value, apps: checked() }); toast('Saved'); name.value = wanted.value = instructions.value = ''; chosen = []; load(); } catch (e) { fail(e); }
   } }, 'Approve and save');
 
+  const file = h('input', { type: 'file', accept: '.md,.markdown,.txt', class: 'hidden', 'aria-label': 'Skill file', onchange: async () => {
+    const [f] = file.files;
+    file.value = ''; // so that the same file can be chosen again
+    if (!f) return;
+    if (f.size > 100 * 1024) return toast('That file is too large for a skill', true);
+    const content = await f.text();
+    if (content.includes('\0')) return toast('That is not a text file: choose the SKILL.md inside the skill', true);
+    const k = parseSkillFile(f.name, content);
+    name.value = k.name; instructions.value = k.instructions; wanted.value = '';
+    chosen = [];
+    for (const i of who.querySelectorAll('input')) i.checked = false;
+    if (k.instructions.length > 8000) toast(`Shorten the instructions: ${k.instructions.length} characters, the limit is 8,000`, true);
+    else toast('Read it, choose the apps, then click “Approve and save”');
+  } });
+
   function edit(s) {
     name.value = s.name; instructions.value = s.instructions; chosen = s.apps;
     for (const i of who.querySelectorAll('input')) i.checked = chosen.includes(i.value);
@@ -46,6 +71,8 @@ function claudeSkillsCard() {
     try { apps = (await api('/api/claude/apps')).apps.map((a) => a.name); } catch { /* no API yet: skills still work from the database */ }
     drawApps(apps);
     body.replaceChildren(...[
+      h('div', { style: { marginBottom: '10px' } }, file, h('button', { type: 'button', onclick: () => file.click() }, 'Upload skill file'),
+        h('span', { class: 'muted', style: { marginLeft: '8px', fontSize: '12px' } }, 'SKILL.md or a text file. It fills in the form below; nothing is saved until you approve.')),
       h('div', { class: 'field' }, h('label', {}, 'Name'), name),
       h('div', { class: 'field' }, h('label', {}, 'What you want'), wanted),
       draft,
@@ -76,3 +103,5 @@ function claudeSkillsCard() {
   load();
   return box;
 }
+
+if (typeof module !== 'undefined') module.exports = { parseSkillFile };
