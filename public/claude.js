@@ -107,5 +107,6 @@ function pageClaude() {
       genBtn),
     claudeWorkerCard(sv),
     claudeApiCard(),
+    claudeSkillsCard(),
     h('h2', {}, 'Saved content'), history);
 }

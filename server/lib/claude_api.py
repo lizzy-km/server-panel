@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Installed by Server Panel: an HTTP API in front of the claude_jobs queue. Listens on 127.0.0.1 only (put HTTPS in front of it).
 
-POST /prompts {"prompt": "..."}  -> 202 {"id": 1, "status": "pending"}
+POST /prompts {"prompt": "...", "skill": "optional-name"}  -> 202 {"id": 1, "status": "pending"}
 GET  /prompts/<id>               -> 200 {"id": 1, "status": "done", "result": "...", "error": null}
 Every request needs "Authorization: Bearer <token>". An app sees only the prompts it sent.
 """
@@ -97,21 +97,35 @@ class Handler(BaseHTTPRequestHandler):
         if length < 0 or length > MAX_BODY:
             return self.reply(413, {"error": "The request is too large"})
         try:
-            prompt = json.loads(self.rfile.read(length).decode("utf-8"))["prompt"]
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            prompt = body["prompt"]
+            skill = body.get("skill") or ""
             data = prompt.replace("\0", "").strip().encode("utf-8")
         except Exception:  # noqa: BLE001
             return self.reply(400, {"error": 'Send JSON like {"prompt": "..."}'})
         if not data or len(prompt) > MAX_PROMPT:
             return self.reply(400, {"error": "The prompt must have 1 to %d characters" % MAX_PROMPT})
         name, limit = app
+        if not isinstance(skill, str) or not re.fullmatch(r"[A-Za-z0-9_-]{0,45}", skill):
+            return self.reply(400, {"error": "Unknown skill"})
         try:
             with lock:
                 used = int(sql("SELECT COUNT(*) FROM claude_api_jobs WHERE app = '%s' AND created_at > NOW() - INTERVAL 1 DAY;" % name)[0][0])
                 if used >= limit:
                     return self.reply(429, {"error": "Daily limit of %d prompts reached" % limit})
-                job = sql("START TRANSACTION; INSERT INTO claude_jobs (prompt) VALUES (CONVERT(X'%s' USING utf8mb4)); "
+                if skill:
+                    rows = sql("SELECT apps FROM claude_skills WHERE name = '%s';" % skill)
+                    apps = rows[0][0] if rows else ""
+                    if apps != "*" and name not in apps.split(","):
+                        return self.reply(403, {"error": "This app cannot use that skill"})
+                # learning is switched on for an app by the panel, never by the request
+                learn = "auto-" + name
+                if not sql("SELECT 1 FROM claude_skills WHERE name = '%s' AND auto = 1;" % learn):
+                    learn = ""
+                extra = [(column, value) for column, value in (("skill", skill), ("learn", learn)) if value]
+                job = sql("START TRANSACTION; INSERT INTO claude_jobs (prompt%s) VALUES (CONVERT(X'%s' USING utf8mb4)%s); "
                           "INSERT INTO claude_api_jobs (job_id, app) VALUES (LAST_INSERT_ID(), '%s'); SELECT LAST_INSERT_ID(); COMMIT;"
-                          % (data.hex(), name))[0][0]
+                          % ("".join(", " + c for c, _ in extra), data.hex(), "".join(", '%s'" % v for _, v in extra), name))[0][0]
         except Exception as e:  # noqa: BLE001
             self.log_error("database: %s", e)
             return self.reply(503, {"error": "The database is not available"})

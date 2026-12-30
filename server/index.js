@@ -26,6 +26,7 @@ const swap = require('./lib/swap');
 const storage = require('./lib/storage');
 const claudeWorker = require('./lib/claudeworker');
 const claudeApi = require('./lib/claudeapi');
+const claudeSkills = require('./lib/claudeskills');
 const pins = require('../public/pins.js'); // the same module the Files page uses, so what is stored is checked by the rules the page follows
 const { SecurityManager } = require('./lib/security');
 const { SshConfigManager } = require('./lib/sshconfig');
@@ -754,7 +755,8 @@ function createApp(overrides = {}) {
   scoped('POST', '/api/claude/worker/remove', 'admin', async (ctx) => { claudeAllowed(); return workerJob(ctx, claudeWorker.removeScript(ctx.srv.host), 'claude_worker_remove'); });
   scoped('POST', '/api/claude/worker/job', 'admin', async (ctx) => {
     claudeAllowed();
-    await claudeWorker.addJob(ctx.srv.host, databases, (await readJson(ctx.req)).prompt);
+    const b = await readJson(ctx.req);
+    await claudeWorker.addJob(ctx.srv.host, databases, b.prompt, b.skill);
     note(ctx, 'claude_worker_job');
     return { ok: true };
   });
@@ -773,6 +775,27 @@ function createApp(overrides = {}) {
     const name = String((await readJson(ctx.req)).name || '');
     await claudeApi.revokeApp(ctx.srv.host, name);
     note(ctx, 'claude_api_revoke', name);
+    return { ok: true };
+  });
+  // skills: instructions an admin approves, and notes Claude keeps by itself for apps with learning on
+  scoped('GET', '/api/claude/skills', 'admin', async (ctx) => { claudeAllowed(); return claudeSkills.list(ctx.srv.host, databases); });
+  scoped('POST', '/api/claude/skills/draft', 'admin', async (ctx) => { claudeAllowed(); return { instructions: await claude.draft(ctx.srv.id, claudeSkills.draftPrompt(await readJson(ctx.req))) }; });
+  scoped('POST', '/api/claude/skills/save', 'admin', async (ctx) => {
+    claudeAllowed();
+    const name = await claudeSkills.save(ctx.srv.host, databases, await readJson(ctx.req), ctx.user.username);
+    note(ctx, 'claude_skill_save', name);
+    return { ok: true };
+  });
+  scoped('POST', '/api/claude/skills/learn', 'admin', async (ctx) => {
+    claudeAllowed();
+    const name = await claudeSkills.learn(ctx.srv.host, databases, (await readJson(ctx.req)).app, ctx.user.username);
+    note(ctx, 'claude_skill_learn', name);
+    return { ok: true };
+  });
+  scoped('POST', '/api/claude/skills/delete', 'admin', async (ctx) => {
+    claudeAllowed();
+    const name = await claudeSkills.remove(ctx.srv.host, databases, (await readJson(ctx.req)).name);
+    note(ctx, 'claude_skill_delete', name);
     return { ok: true };
   });
   scoped('POST', '/api/claude/signout', 'admin', async (ctx) => {

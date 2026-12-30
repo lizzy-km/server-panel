@@ -70,8 +70,7 @@ ${prompt}
 ${end}
 code=$?
 if [ $code != 0 ] || [ ! -s out ]; then cat out err; [ $code != 0 ] || code=1; exit $code; fi
-mkdir -p "$HOME/${FOLDER}" && cp out "$HOME/${FOLDER}/${file}" || { echo "Could not save the file on the server"; exit 1; }
-cat out
+${file ? `mkdir -p "$HOME/${FOLDER}" && cp out "$HOME/${FOLDER}/${file}" || { echo "Could not save the file on the server"; exit 1; }\n` : ''}cat out
 `;
 }
 
@@ -163,6 +162,14 @@ class ClaudeManager {
         else done(false, out.trim() || r.error || (r.timedOut || r.code === 124 ? 'Timed out' : `Failed (exit ${r.code})`));
       }, (e) => done(false, e.message));
     return rec;
+  }
+
+  /** Text for the person to look over: nothing is saved. */
+  async draft(serverId, prompt) {
+    const host = this.servers.entry(serverId).host;
+    const r = await host.run('bash', ['-s'], { stdin: generateScript({ prompt }), timeout: 5 * 60 * 1000 });
+    if (!r.ok) throw httpError(400, clip(r.stdout || r.stderr, 300) || 'Claude did not answer');
+    return r.stdout.trim();
   }
 
   /** A database failure is recorded on the entry: the content itself is already saved and can be sent again. */

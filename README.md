@@ -161,6 +161,15 @@ Authorization: Bearer <token>
 
 Use an API key for the worker before anyone but you connects.
 
+**Skills** (same page, worker database on the server). A skill is written instructions Claude reads with a request.
+- *Approved skills:* describe what you want, let Claude draft it, edit it, choose which apps may use it and click **Approve and save**.
+  Apps add `"skill": "name"` to their request. A backend that inserts into `claude_jobs` itself sets the `skill` column.
+- *Self-learning (per app):* after each answer Claude decides whether the request showed a lasting preference and rewrites that app's notes,
+  with no approval. The notes apply only to that app; you can read, edit or delete them. It costs a second Claude call per request, and
+  a bad request can distort that app's later answers until you fix the notes. Claude still has no file or server access.
+
+After upgrading, click **Update worker**, then **Update API**.
+
 ## Deploying apps (any framework)
 
 **New app → paste the Git repository → Detect framework** (or pick one from the list). The panel fills in the build, start, serving and health settings.
