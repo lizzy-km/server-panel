@@ -35,6 +35,7 @@ DB="$(sed -n 's/^# database=//p' ${paths.workerUnit} 2>/dev/null || true)"
 if grep -q '^# port=' ${paths.workerUnit}; then echo "!! The worker uses the database on your own computer. The API needs it on this server: change the worker first."; exit 1; fi
 if grep -q '^# auth=plan' ${paths.workerUnit}; then echo "Note: the worker signs in with a Pro / Max plan. Use that only to test with your own prompts; switch to an API key before other apps or users connect."; fi
 priv mysql -N -D "$DB" -e "SHOW TABLES LIKE 'claude_skills'" | grep -q claude_skills || { echo "!! Update the worker first (Worker for your backend), then install the API."; exit 1; }
+priv mysql -N -D "$DB" -e "SHOW TABLES LIKE 'claude_job_images'" | grep -q claude_job_images || { echo "!! Update the worker first (Worker tab), then the API."; exit 1; }
 step "Creating the database user for the API"
 priv mysql -D "$DB" <<'${end}'
 CREATE TABLE IF NOT EXISTS claude_api_jobs (
@@ -47,7 +48,7 @@ CREATE USER IF NOT EXISTS 'claude_api'@'localhost' IDENTIFIED BY '${password}';
 ALTER USER 'claude_api'@'localhost' IDENTIFIED BY '${password}';
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'claude_api'@'localhost';
 ${end}
-priv mysql -e "GRANT SELECT, INSERT ON \\\`$DB\\\`.claude_jobs TO 'claude_api'@'localhost'; GRANT SELECT, INSERT ON \\\`$DB\\\`.claude_api_jobs TO 'claude_api'@'localhost'; GRANT SELECT ON \\\`$DB\\\`.claude_skills TO 'claude_api'@'localhost';"
+priv mysql -e "GRANT SELECT, INSERT ON \\\`$DB\\\`.claude_jobs TO 'claude_api'@'localhost'; GRANT SELECT, INSERT ON \\\`$DB\\\`.claude_api_jobs TO 'claude_api'@'localhost'; GRANT SELECT ON \\\`$DB\\\`.claude_skills TO 'claude_api'@'localhost'; GRANT INSERT ON \\\`$DB\\\`.claude_job_images TO 'claude_api'@'localhost';"
 step "Installing the API service on 127.0.0.1:${port}"
 priv install -m 600 /dev/null ${paths.env}
 priv tee ${paths.env} >/dev/null <<ENV

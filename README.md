@@ -169,6 +169,10 @@ Use an API key for the worker before anyone but you connects.
   with no approval. The notes apply only to that app; you can read, edit or delete them. It costs a second Claude call per request, and
   a bad request can distort that app's later answers until you fix the notes. Claude still has no file or server access.
 
+**Images** (for design and UI reviews): add `"images": [{"type": "image/png", "data": "<base64>"}]` to a request. PNG, JPEG or WebP,
+up to 5 images of 5 MB each. They are deleted from the database when the job finishes. A domain site accepts 10 MB per request by
+default: raise its maximum upload size to 40 MB to use the full limit. Claude cannot open links, so your app takes the screenshot.
+
 After upgrading, click **Update worker**, then **Update API**.
 
 ## Deploying apps (any framework)

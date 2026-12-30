@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Installed by Server Panel: an HTTP API in front of the claude_jobs queue. Listens on 127.0.0.1 only (put HTTPS in front of it).
 
-POST /prompts {"prompt": "...", "skill": "optional-name"}  -> 202 {"id": 1, "status": "pending"}
+POST /prompts {"prompt": "...", "skill": "optional-name",
+               "images": [{"type": "image/png", "data": "<base64>"}]}   (optional)  -> 202 {"id": 1, "status": "pending"}
 GET  /prompts/<id>               -> 200 {"id": 1, "status": "done", "result": "...", "error": null}
 Every request needs "Authorization: Bearer <token>". An app sees only the prompts it sent.
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -16,7 +18,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKENS = os.environ.get("TOKENS_FILE", "/etc/panel-claude-api.apps")
 DB_NAME = os.environ["DB_NAME"]
-MAX_BODY = 100 * 1024
+MAX_IMAGES = 5
+MAX_IMAGE = 5 * 1024 * 1024
+MAX_BODY = MAX_IMAGES * MAX_IMAGE * 4 // 3 + 200 * 1024  # base64 images plus the prompt
+# the file must start the way its type says
+MAGIC = {"image/png": lambda b: b[:8] == b"\x89PNG\r\n\x1a\n", "image/jpeg": lambda b: b[:3] == b"\xff\xd8\xff",
+         "image/webp": lambda b: b[:4] == b"RIFF" and b[8:12] == b"WEBP"}
 MAX_PROMPT = 20000
 lock = threading.Lock()  # so two requests cannot both slip under a daily limit
 
@@ -32,6 +39,26 @@ def sql(statements):
 
 def unhex(value):
     return None if value == "NULL" else bytes.fromhex(value).decode("utf-8", "replace")
+
+
+def check_images(images):
+    """[(media type, clean base64)], or ValueError with a message for the app."""
+    if not isinstance(images, list) or len(images) > MAX_IMAGES:
+        raise ValueError("Send up to %d images, as a list" % MAX_IMAGES)
+    out = []
+    for image in images:
+        try:
+            media = image["type"]
+            raw = base64.b64decode(image["data"], validate=True)
+            fits = MAGIC[media](raw)
+        except Exception:  # noqa: BLE001
+            raise ValueError('Each image is {"type": "image/png", "image/jpeg" or "image/webp", "data": "<base64>"}')
+        if not fits:
+            raise ValueError("An image is not really of type %s" % media)
+        if len(raw) > MAX_IMAGE:
+            raise ValueError("Each image can have up to %d MB" % (MAX_IMAGE // 1024 // 1024))
+        out.append((media, base64.b64encode(raw).decode("ascii")))
+    return out
 
 
 def app_for(header):
@@ -100,12 +127,17 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length).decode("utf-8"))
             prompt = body["prompt"]
             skill = body.get("skill") or ""
+            images = body.get("images") or []
             data = prompt.replace("\0", "").strip().encode("utf-8")
         except Exception:  # noqa: BLE001
             return self.reply(400, {"error": 'Send JSON like {"prompt": "..."}'})
         if not data or len(prompt) > MAX_PROMPT:
             return self.reply(400, {"error": "The prompt must have 1 to %d characters" % MAX_PROMPT})
         name, limit = app
+        try:
+            images = check_images(images)
+        except ValueError as e:
+            return self.reply(400, {"error": str(e)})
         if not isinstance(skill, str) or not re.fullmatch(r"[A-Za-z0-9_-]{0,45}", skill):
             return self.reply(400, {"error": "Unknown skill"})
         try:
@@ -123,9 +155,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not sql("SELECT 1 FROM claude_skills WHERE name = '%s' AND auto = 1;" % learn):
                     learn = ""
                 extra = [(column, value) for column, value in (("skill", skill), ("learn", learn)) if value]
+                pictures = "".join("INSERT INTO claude_job_images (job_id, n, media, data) VALUES (LAST_INSERT_ID(), %d, '%s', '%s'); "
+                                   % (n, media, encoded) for n, (media, encoded) in enumerate(images))
                 job = sql("START TRANSACTION; INSERT INTO claude_jobs (prompt%s) VALUES (CONVERT(X'%s' USING utf8mb4)%s); "
-                          "INSERT INTO claude_api_jobs (job_id, app) VALUES (LAST_INSERT_ID(), '%s'); SELECT LAST_INSERT_ID(); COMMIT;"
-                          % ("".join(", " + c for c, _ in extra), data.hex(), "".join(", '%s'" % v for _, v in extra), name))[0][0]
+                          "INSERT INTO claude_api_jobs (job_id, app) VALUES (LAST_INSERT_ID(), '%s'); %sSELECT LAST_INSERT_ID(); COMMIT;"
+                          % ("".join(", " + c for c, _ in extra), data.hex(), "".join(", '%s'" % v for _, v in extra), name, pictures))[0][0]
         except Exception as e:  # noqa: BLE001
             self.log_error("database: %s", e)
             return self.reply(503, {"error": "The database is not available"})
