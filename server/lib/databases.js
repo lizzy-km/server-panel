@@ -61,9 +61,9 @@ class DatabaseManager {
 
   // ------------------------------------------------------------------ low level (SQL on stdin)
 
-  async sql(host, engine, sql, { db } = {}) {
+  async sql(host, engine, sql, { db, maxBuffer } = {}) {
     let r;
-    if (engine === 'mysql') r = await host.runPriv('mysql', ['-N', '-B', ...(db ? ['-D', db] : [])], { stdin: sql, timeout: 120000 });
+    if (engine === 'mysql') r = await host.runPriv('mysql', ['-N', '-B', ...(db ? ['-D', db] : [])], { stdin: sql, timeout: 120000, maxBuffer });
     else r = await host.run('sudo', ['-n', '-u', 'postgres', 'psql', '-q', '-v', 'ON_ERROR_STOP=1', '-X', '-At', '-F', '\t', '-d', db || 'postgres'], { stdin: sql, timeout: 120000 });
     if (!r.ok) {
       const msg = (r.stderr || r.stdout || '').trim();

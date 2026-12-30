@@ -8,7 +8,8 @@ const worker = require('./claudeworker');
 
 const NAME_RE = /^[A-Za-z0-9_-]{1,45}$/;
 const APP_RE = /^[A-Za-z0-9_-]{1,40}$/;
-const MAX = 8000;
+const MAX_NOTES = 8000; // the worker rewrites self-learned notes and keeps them short; skills have no length limit
+const TEXT_BYTES = 65535; // what a TEXT column holds: longer skills need the wider type
 
 const text = (v) => `CONVERT(X'${Buffer.from(String(v).replace(/\0/g, ''), 'utf8').toString('hex')}' USING utf8mb4)`;
 const checkName = (v) => { const n = String(v || ''); if (!NAME_RE.test(n)) throw httpError(400, 'Skill name: 1-40 letters, digits, - and _'); return n; };
@@ -20,16 +21,16 @@ async function target(host, databases) {
   return s.database;
 }
 
-async function run(host, databases, sql) {
+async function run(host, databases, sql, opts = {}) {
   const db = await target(host, databases);
-  try { return await databases.sql(host, 'mysql', sql, { db }); } catch (e) {
+  try { return await databases.sql(host, 'mysql', sql, { db, ...opts }); } catch (e) {
     if (/claude_skills.*doesn't exist/i.test(e.message)) throw httpError(409, 'Click “Update worker” first: it adds the skills table');
     throw e;
   }
 }
 
 async function list(host, databases) {
-  const rows = await run(host, databases, 'SELECT name, auto, apps, HEX(instructions), updated_at FROM claude_skills ORDER BY auto, name;');
+  const rows = await run(host, databases, 'SELECT name, auto, apps, HEX(instructions), updated_at FROM claude_skills ORDER BY auto, name;', { maxBuffer: 64 * 1024 * 1024 });
   return { skills: rows.map(([name, auto, apps, hex, updatedAt]) => ({ name, auto: auto === '1', apps: apps ? apps.split(',') : [], instructions: Buffer.from(hex || '', 'hex').toString('utf8'), updatedAt })) };
 }
 
@@ -44,14 +45,15 @@ function appList(v) {
 async function save(host, databases, input, user) {
   const name = checkName(input.name);
   const instructions = String(input.instructions || '').replace(/\r\n?/g, '\n').trim();
-  if (instructions.length > MAX) throw httpError(400, `Instructions: up to ${MAX} characters`);
   const auto = name.startsWith('auto-');
+  if (auto && instructions.length > MAX_NOTES) throw httpError(400, `Learned notes: up to ${MAX_NOTES} characters`);
   if (!auto && (!instructions || name.length > 40)) throw httpError(400, instructions ? 'Skill name: up to 40 characters' : 'Write the instructions');
   if (auto) {
     await run(host, databases, `UPDATE claude_skills SET instructions = ${text(instructions)} WHERE name = '${name}' AND auto = 1;`);
   } else {
     const apps = appList(input.apps);
-    await run(host, databases, `INSERT INTO claude_skills (name, instructions, apps, approved_by) VALUES ('${name}', ${text(instructions)}, '${apps}', ${text(user)}) ON DUPLICATE KEY UPDATE instructions = VALUES(instructions), apps = VALUES(apps), approved_by = VALUES(approved_by);`);
+    const widen = Buffer.byteLength(instructions) > TEXT_BYTES ? 'ALTER TABLE claude_skills MODIFY instructions MEDIUMTEXT NOT NULL; ' : '';
+    await run(host, databases, `${widen}INSERT INTO claude_skills (name, instructions, apps, approved_by) VALUES ('${name}', ${text(instructions)}, '${apps}', ${text(user)}) ON DUPLICATE KEY UPDATE instructions = VALUES(instructions), apps = VALUES(apps), approved_by = VALUES(approved_by);`);
   }
   return name;
 }
@@ -73,7 +75,7 @@ async function remove(host, databases, name) {
 function draftPrompt(input) {
   const wanted = String(input.wanted || '').trim();
   const current = String(input.current || '').trim();
-  if (!wanted || wanted.length > 15000 || current.length > MAX || wanted.includes('\0') || current.includes('\0')) throw httpError(400, 'Describe what the skill should do (up to 15,000 characters)');
+  if (!wanted || wanted.length > 15000 || wanted.includes('\0') || current.includes('\0')) throw httpError(400, 'Describe what the skill should do (up to 15,000 characters)');
   return `Write reusable instructions (a skill) that a writing assistant will follow on later requests. Reply with the instructions only, under 3000 characters.\n\nWhat the owner wants, with any examples or corrections:\n${wanted}${current ? `\n\nImprove this current version:\n${current}` : ''}`;
 }
 

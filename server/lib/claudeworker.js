@@ -38,7 +38,7 @@ const TABLE_SQL = `CREATE TABLE IF NOT EXISTS claude_jobs (
 // Skills: written instructions Claude reads with a request. auto = 1 rows are notes Claude keeps by itself for one app.
 const SKILLS_SQL = `CREATE TABLE IF NOT EXISTS claude_skills (
   name VARCHAR(45) NOT NULL PRIMARY KEY,
-  instructions TEXT NOT NULL,
+  instructions MEDIUMTEXT NOT NULL,
   apps VARCHAR(2000) NOT NULL DEFAULT '',
   auto TINYINT NOT NULL DEFAULT 0,
   approved_by VARCHAR(255) NOT NULL DEFAULT '',

@@ -41,15 +41,13 @@ function claudeSkillsCard() {
     const [f] = file.files;
     file.value = ''; // so that the same file can be chosen again
     if (!f) return;
-    if (f.size > 100 * 1024) return toast('That file is too large for a skill', true);
     const content = await f.text();
     if (content.includes('\0')) return toast('That is not a text file: choose the SKILL.md inside the skill', true);
     const k = parseSkillFile(f.name, content);
     name.value = k.name; instructions.value = k.instructions; wanted.value = '';
     chosen = [];
     for (const i of who.querySelectorAll('input')) i.checked = false;
-    if (k.instructions.length > 8000) toast(`Shorten the instructions: ${k.instructions.length} characters, the limit is 8,000`, true);
-    else toast('Read it, choose the apps, then click “Approve and save”');
+    toast('Read it, choose the apps, then click “Approve and save”');
   } });
 
   function edit(s) {
